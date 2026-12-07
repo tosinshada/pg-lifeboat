@@ -1,0 +1,30 @@
+SET
+SET
+SET
+ERROR:  42501: permission denied to create role
+DETAIL:  Only roles with the CREATEROLE attribute may create roles.
+LOCATION:  CreateRole, user.c:323
+ERROR:  42501: permission denied to alter role
+DETAIL:  Only roles with the SUPERUSER attribute may change the SUPERUSER attribute.
+LOCATION:  AlterRole, user.c:770
+ERROR:  42501: permission denied to create role
+DETAIL:  Only roles with the CREATEROLE attribute may create roles.
+LOCATION:  CreateRole, user.c:323
+ERROR:  42501: permission denied to alter role
+DETAIL:  Only roles with the SUPERUSER attribute may change the SUPERUSER attribute.
+LOCATION:  AlterRole, user.c:770
+ERROR:  42501: permission denied to create role
+DETAIL:  Only roles with the CREATEROLE attribute may create roles.
+LOCATION:  CreateRole, user.c:323
+ERROR:  42501: permission denied to alter role
+DETAIL:  Only roles with the SUPERUSER attribute may alter roles with the SUPERUSER attribute.
+LOCATION:  AlterRole, user.c:764
+ERROR:  42501: permission denied to create role
+DETAIL:  Only roles with the CREATEROLE attribute may create roles.
+LOCATION:  CreateRole, user.c:323
+ERROR:  42501: permission denied to alter role
+DETAIL:  Only roles with the SUPERUSER attribute may change the SUPERUSER attribute.
+LOCATION:  AlterRole, user.c:770
+ERROR:  42501: permission denied to grant role "reader"
+DETAIL:  Only roles with the ADMIN option on role "reader" may grant this role.
+LOCATION:  check_role_membership_authorization, user.c:2165

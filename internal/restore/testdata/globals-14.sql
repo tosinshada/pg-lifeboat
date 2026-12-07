@@ -1,0 +1,36 @@
+--
+-- PostgreSQL database cluster dump
+--
+
+\restrict AIFujfT3qmPcfahlf6iY8Lzsb684eFXckgCVCcjGPOM8nDMf2IRc7g3j7o9beGA
+
+SET default_transaction_read_only = off;
+
+SET client_encoding = 'UTF8';
+SET standard_conforming_strings = on;
+
+--
+-- Roles
+--
+
+CREATE ROLE app_owner;
+ALTER ROLE app_owner WITH NOSUPERUSER INHERIT NOCREATEROLE NOCREATEDB LOGIN NOREPLICATION NOBYPASSRLS PASSWORD 'SCRAM-SHA-256$4096:redacted';
+CREATE ROLE plain;
+ALTER ROLE plain WITH NOSUPERUSER INHERIT NOCREATEROLE NOCREATEDB LOGIN NOREPLICATION NOBYPASSRLS PASSWORD 'SCRAM-SHA-256$4096:redacted';
+CREATE ROLE postgres;
+ALTER ROLE postgres WITH SUPERUSER INHERIT CREATEROLE CREATEDB LOGIN REPLICATION BYPASSRLS PASSWORD 'SCRAM-SHA-256$4096:redacted';
+CREATE ROLE reader;
+ALTER ROLE reader WITH NOSUPERUSER INHERIT NOCREATEROLE NOCREATEDB NOLOGIN NOREPLICATION NOBYPASSRLS;
+
+--
+-- Role memberships
+--
+
+GRANT reader TO app_owner GRANTED BY postgres;
+
+\unrestrict AIFujfT3qmPcfahlf6iY8Lzsb684eFXckgCVCcjGPOM8nDMf2IRc7g3j7o9beGA
+
+--
+-- PostgreSQL database cluster dump complete
+--
+

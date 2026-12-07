@@ -147,7 +147,7 @@ func loadConn(t *testing.T, url string) config.Connection {
 			return url, true
 		}
 		return "", false
-	})
+	}, config.ProfileCheck)
 	if err != nil {
 		t.Fatal(err)
 	}

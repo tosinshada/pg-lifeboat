@@ -48,7 +48,8 @@ func TestLocate(t *testing.T) {
 			}
 			if tools.PgDump != filepath.Join(wantDir, "pg_dump"+exeSuffix()) ||
 				tools.PgDumpall != filepath.Join(wantDir, "pg_dumpall"+exeSuffix()) ||
-				tools.PgRestore != filepath.Join(wantDir, "pg_restore"+exeSuffix()) {
+				tools.PgRestore != filepath.Join(wantDir, "pg_restore"+exeSuffix()) ||
+				tools.Psql != filepath.Join(wantDir, "psql"+exeSuffix()) {
 				t.Errorf("major %d: unexpected tool paths %+v", major, tools)
 			}
 		}
@@ -79,13 +80,23 @@ func TestLocate(t *testing.T) {
 	})
 }
 
-func TestLocateRequiresAllThreeTools(t *testing.T) {
+func TestLocateRequiresAllTools(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	makeTools(t, root, 17, "pg_dump", "pg_restore")
+	makeTools(t, root, 17, "pg_dump", "pg_restore", "psql")
 	_, err := Locate(root, 17)
 	if err == nil || !strings.Contains(err.Error(), "pg_dumpall") {
 		t.Errorf("error = %v, want it to name pg_dumpall", err)
+	}
+}
+
+func TestLocateOneToolMissing(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	makeTools(t, root, 15, "pg_dump", "pg_dumpall", "pg_restore")
+	_, err := Locate(root, 15)
+	if err == nil || !strings.Contains(err.Error(), "missing or not executable: psql") {
+		t.Errorf("error = %v, want it to name psql", err)
 	}
 }
 
@@ -108,7 +119,7 @@ func TestLocateRequiresExecutable(t *testing.T) {
 func TestLocateRejectsDirectory(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	makeTools(t, root, 17, "pg_dump", "pg_restore")
+	makeTools(t, root, 17, "pg_dump", "pg_restore", "psql")
 	if err := os.MkdirAll(filepath.Join(root, "17", "bin", "pg_dumpall"+exeSuffix()), 0o750); err != nil {
 		t.Fatal(err)
 	}

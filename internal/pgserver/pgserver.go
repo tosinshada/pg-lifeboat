@@ -26,13 +26,28 @@ type Version struct {
 	Major int
 }
 
+// Locale providers.
+const (
+	ProviderLibc    = "libc"
+	ProviderICU     = "icu"
+	ProviderBuiltin = "builtin"
+)
+
 // Database is one entry of the server's database listing.
 type Database struct {
-	Name       string
-	Owner      string
-	Encoding   string
-	Collate    string
-	CType      string
+	Name     string
+	Owner    string
+	Encoding string
+	Collate  string
+	CType    string
+	// LocaleProvider is libc, icu or builtin; libc on servers without
+	// locale providers.
+	LocaleProvider string
+	// Locale is the provider's locale (datlocale, or daticulocale before
+	// PostgreSQL 17); empty for libc.
+	Locale string
+	// ICURules are the ICU collation rules; empty when none.
+	ICURules   string
 	IsTemplate bool
 	AllowConn  bool
 }
@@ -167,18 +182,36 @@ func ParseVersion(num, full string) (Version, error) {
 }
 
 // databasesQuery lists databases with the metadata needed to recreate them.
-// pg_database is readable by every role.
+// pg_database is readable by every role. The locale provider columns were
+// added in PostgreSQL 15 and 16 and one was renamed in 17; reading them
+// through to_jsonb yields null where a column does not exist, so one query
+// serves every supported major.
 const databasesQuery = `
 SELECT d.datname,
        COALESCE(r.rolname, ''),
        pg_encoding_to_char(d.encoding),
        COALESCE(d.datcollate, ''),
        COALESCE(d.datctype, ''),
+       COALESCE(to_jsonb(d) ->> 'datlocprovider', 'c'),
+       COALESCE(to_jsonb(d) ->> 'datlocale', to_jsonb(d) ->> 'daticulocale', ''),
+       COALESCE(to_jsonb(d) ->> 'daticurules', ''),
        d.datistemplate,
        d.datallowconn
 FROM pg_catalog.pg_database AS d
 LEFT JOIN pg_catalog.pg_roles AS r ON r.oid = d.datdba
 ORDER BY d.datname`
+
+// ProviderName maps a datlocprovider code to its name.
+func ProviderName(code string) string {
+	switch code {
+	case "i":
+		return ProviderICU
+	case "b":
+		return ProviderBuiltin
+	default:
+		return ProviderLibc
+	}
+}
 
 // Databases lists the server's databases ordered by name.
 func (s *Session) Databases(ctx context.Context) ([]Database, error) {
@@ -188,11 +221,24 @@ func (s *Session) Databases(ctx context.Context) ([]Database, error) {
 	}
 	dbs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Database, error) {
 		var d Database
-		err := row.Scan(&d.Name, &d.Owner, &d.Encoding, &d.Collate, &d.CType, &d.IsTemplate, &d.AllowConn)
+		var provider string
+		err := row.Scan(&d.Name, &d.Owner, &d.Encoding, &d.Collate, &d.CType,
+			&provider, &d.Locale, &d.ICURules, &d.IsTemplate, &d.AllowConn)
+		d.LocaleProvider = ProviderName(provider)
 		return d, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("listing databases: %w", err)
 	}
 	return dbs, nil
+}
+
+// RolePasswordsReadable reports whether the connecting role may read role
+// password hashes, without reading them.
+func (s *Session) RolePasswordsReadable(ctx context.Context) (bool, error) {
+	var ok bool
+	if err := s.conn.QueryRow(ctx, "SELECT has_table_privilege('pg_catalog.pg_authid', 'SELECT')").Scan(&ok); err != nil {
+		return false, fmt.Errorf("checking access to role passwords: %w", err)
+	}
+	return ok, nil
 }

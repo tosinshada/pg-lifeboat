@@ -112,7 +112,9 @@ The uploader is written directly on the low-level S3 client (`CreateMultipartUpl
 
 The client is built from the SDK's default configuration chain (so `AWS_*` variables, shared config, web identity and container or instance roles all work), with the region from `PGL_S3_REGION`, `BaseEndpoint` from `PGL_S3_ENDPOINT` and `UsePathStyle` from `PGL_S3_FORCE_PATH_STYLE`.
 
-When a custom endpoint is set, request checksum calculation and response checksum validation are set to "when required". Recent SDK versions add CRC checksums to uploads by default, which some S3-compatible services reject. This is from general knowledge of the SDK rather than a check against the pinned version; task 3.1 confirms the option names and the behaviour.
+When a custom endpoint is set, request checksum calculation and response checksum validation are set to "when required". Recent SDK versions add CRC checksums to uploads by default, which some S3-compatible services reject. Confirmed by task 3.1 against the pinned SDK (`aws-sdk-go-v2` v1.49.0, `service/s3` v1.117.1): the client options are `s3.Options.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired` and `s3.Options.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired`, and with them a `PutObject` to a custom endpoint carries no `x-amz-checksum-*` header (unit test `TestEndpointAndAddressingStyle`).
+
+The SDK does not report missing credentials when the client is built, only on the first request. `storage.New` therefore retrieves credentials once from the configured chain and maps a failure to the `configuration` spec's message.
 
 A missing-credentials error from the SDK is mapped to the message the `configuration` spec requires.
 
@@ -172,6 +174,8 @@ With verbose errors each failed statement prints its SQLSTATE. Errors with `4271
 
 Both statements in this decision about tool output (meta-commands in the dump, the exact verbose error line) are from general knowledge; task 7.4 pins them down with a real server before the parser is written.
 
+Confirmed by task 7.4 with the client tools in the image against `postgres:14` and `postgres:19` (samples in `internal/restore/testdata`): `pg_dumpall --globals-only` wraps its output in `\restrict <key>` and `\unrestrict <key>` meta-commands, and with `VERBOSITY=verbose` each failed statement is printed on standard error as `ERROR:  <SQLSTATE>: <message>`, followed by `DETAIL` (19) and `LOCATION` lines. A role that exists gives `42710`; a role without `CREATEROLE` gives `42501` on every statement. One detail the decision did not state: with `ON_ERROR_STOP` off, `psql` exits 0 even when statements fail, so the parsed SQLSTATEs are the only signal of a failed statement; a non-zero exit means `psql` itself could not run (for example it could not connect). The parser also accepts the `psql:<file>:<line>: ` prefix that `psql` adds when reading a named file.
+
 ### D14. `check` storage section
 
 When a bucket is configured, `check` lists the server's set prefixes (the same call as D8, without fetching manifests) and reports the count. It does not write a probe object, because `check` makes no changes; the report says that write permission is not verified.
@@ -182,6 +186,8 @@ When a bucket is configured, `check` lists the server's set prefixes (the same c
 - **Storage integration** (build tag `integration`): the real S3 client against an S3-compatible server in a container: multipart upload, abort leaves nothing pending, list, get, path-style addressing, write-only credentials.
 - **End to end** (new build tag `e2e`): the tests start the built image as a container (`PGL_TEST_IMAGE`, default `pg-lifeboat:dev`) on a Docker network with `postgres:<major>` and the S3 server, run `backup`, `list` and `restore` through it, and inspect servers and bucket from the test process with pgx and the S3 client. This is the only layer where real `pg_dump`, `pg_restore` and `psql` run, and it works the same on a Windows development machine and in CI because the tools live in the image. A second variable, `PGL_TEST_PG_TARGET_MAJOR`, selects a different target major for the cross-version restore.
 - **S3 test server:** SeaweedFS in single-container mode, pinned by digest. MinIO, which the product design names, no longer publishes community images; SeaweedFS was chosen in its place on 2026-12-07. It has not yet been run against this code, so task 3.5 starts it and runs a conformance check before other tests are built on it. A failed check is raised for a decision rather than worked around.
+
+  Result of tasks 3.5 and 3.6 (SeaweedFS 4.56, `chrislusf/seaweedfs:4.56@sha256:01e431db…`): multi-part upload, abort leaving nothing pending, delimiter listing, full-object get and path-style addressing all behave as on AWS. Two SeaweedFS defaults differ from AWS and are set in the test helper (`internal/tests3`), not worked around in product code: (1) its coarse identity action `Write` also allows `DeleteObject`, so the write-only test identity is instead given an AWS-style policy (`Allow s3:PutObject, s3:AbortMultipartUpload` on `<bucket>/*`), which SeaweedFS enforces, denying get, list and delete; (2) it creates a missing bucket on upload for administrator identities, so the server runs with `-s3.autoCreateBucket=false`.
 - **CI:** an `e2e` job with a matrix over majors 14 to 19 that builds the amd64 image from the layer cache and runs the suite, plus one entry restoring a 14 backup onto 19.
 
 ## Risks / Trade-offs

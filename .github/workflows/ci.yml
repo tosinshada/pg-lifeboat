@@ -31,6 +31,7 @@ jobs:
         run: |
           go vet ./...
           go vet -tags integration ./...
+          go vet -tags e2e ./...
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
@@ -95,3 +96,46 @@ jobs:
         env:
           SMOKE_PG_MAJORS: "14 15 16 17 18 19"
         run: bash scripts/smoke.sh pg-lifeboat:ci
+
+  e2e:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { source: 14 }
+          - { source: 15 }
+          - { source: 16 }
+          - { source: 17 }
+          - { source: 18 }
+          - { source: 19 }
+          - { source: 14, target: 19 }
+    name: e2e (PostgreSQL ${{ matrix.source }}${{ matrix.target && format(' to {0}', matrix.target) || '' }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the linux/amd64 image from the layer cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: pg-lifeboat:e2e
+          build-args: |
+            VERSION=ci
+            COMMIT=${{ github.sha }}
+          cache-from: type=gha
+      - name: go test -tags e2e
+        env:
+          PGL_TEST_IMAGE: pg-lifeboat:e2e
+          PGL_TEST_PG_MAJOR: ${{ matrix.source }}
+          PGL_TEST_PG_TARGET_MAJOR: ${{ matrix.target }}
+        run: |
+          if [ -n "$PGL_TEST_PG_TARGET_MAJOR" ]; then
+            go test -tags e2e -count=1 -run TestCrossVersion ./...
+          else
+            go test -tags e2e -count=1 ./...
+          fi

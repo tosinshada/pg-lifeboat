@@ -25,7 +25,7 @@ const testURL = "postgres://backup:s3cr3t@db.internal.example.com:5432/postgres?
 
 func mustLoad(t *testing.T, vars map[string]string) *Config {
 	t.Helper()
-	cfg, err := Load(env(vars))
+	cfg, err := Load(env(vars), ProfileCheck)
 	if err != nil {
 		t.Fatalf("Load: unexpected error: %v", err)
 	}
@@ -34,7 +34,7 @@ func mustLoad(t *testing.T, vars map[string]string) *Config {
 
 func mustFail(t *testing.T, vars map[string]string) *Error {
 	t.Helper()
-	cfg, err := Load(env(vars))
+	cfg, err := Load(env(vars), ProfileCheck)
 	if err == nil {
 		t.Fatalf("Load: expected an error, got config %v", cfg)
 	}
@@ -363,7 +363,7 @@ func TestServerName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			cfg, err := Load(env(tt.vars))
+			cfg, err := Load(env(tt.vars), ProfileCheck)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("error = %v, want it to contain %q", err, tt.wantErr)

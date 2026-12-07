@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tosinshada/pg-lifeboat/internal/config"
+	"github.com/tosinshada/pg-lifeboat/internal/pgclient"
 	"github.com/tosinshada/pg-lifeboat/internal/pgserver"
 )
 
@@ -76,7 +77,7 @@ func TestUsageErrors(t *testing.T) {
 func TestNoArgumentsListsCommands(t *testing.T) {
 	t.Parallel()
 	r := run(context.Background(), t, nil, nil)
-	for _, cmd := range []string{"check", "version"} {
+	for _, cmd := range []string{"backup", "check", "list", "restore", "version"} {
 		if !strings.Contains(r.stderr, cmd) {
 			t.Errorf("usage %q does not list %s", r.stderr, cmd)
 		}
@@ -177,11 +178,12 @@ func TestLogging(t *testing.T) {
 
 // fakeDiscoverer serves a fixed version and listing.
 type fakeDiscoverer struct {
-	version  pgserver.Version
-	listing  []pgserver.Database
-	err      error
-	connects int
-	closed   bool
+	version   pgserver.Version
+	listing   []pgserver.Database
+	passwords bool
+	err       error
+	connects  int
+	closed    bool
 }
 
 func (f *fakeDiscoverer) Connect(context.Context, config.Connection, time.Duration) (Session, error) {
@@ -195,6 +197,9 @@ func (f *fakeDiscoverer) Connect(context.Context, config.Connection, time.Durati
 func (f *fakeDiscoverer) Version(context.Context) (pgserver.Version, error) { return f.version, nil }
 func (f *fakeDiscoverer) Databases(context.Context) ([]pgserver.Database, error) {
 	return f.listing, nil
+}
+func (f *fakeDiscoverer) RolePasswordsReadable(context.Context) (bool, error) {
+	return f.passwords, nil
 }
 func (f *fakeDiscoverer) Close(context.Context) error { f.closed = true; return nil }
 
@@ -211,7 +216,7 @@ func fakeToolTree(t *testing.T, majors ...int) string {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"pg_dump", "pg_dumpall", "pg_restore"} {
+		for _, name := range pgclient.ToolNames {
 			if err := os.WriteFile(filepath.Join(dir, name+suffix), []byte("#!/bin/sh\n"), 0o755); err != nil { //nolint:gosec // test executables
 				t.Fatal(err)
 			}
@@ -261,11 +266,15 @@ func TestCheckReport(t *testing.T) {
 		"  pg_dump        " + filepath.Join(dir, "pg_dump"+suffix) + "\n" +
 		"  pg_dumpall     " + filepath.Join(dir, "pg_dumpall"+suffix) + "\n" +
 		"  pg_restore     " + filepath.Join(dir, "pg_restore"+suffix) + "\n" +
+		"  psql           " + filepath.Join(dir, "psql"+suffix) + "\n" +
+		"Role passwords:  not readable; the roles file will not include them\n" +
 		"\n" +
 		"Databases selected (2):\n" +
 		"  NAME      OWNER      ENCODING  COLLATION    CTYPE\n" +
 		"  app       app_owner  UTF8      en_US.UTF-8  en_US.UTF-8\n" +
-		"  postgres  postgres   UTF8      C            C\n"
+		"  postgres  postgres   UTF8      C            C\n" +
+		"\n" +
+		"Storage: not configured (PGL_S3_BUCKET is not set)\n"
 	if r.stdout != want {
 		t.Errorf("stdout:\n%s\nwant:\n%s", r.stdout, want)
 	}

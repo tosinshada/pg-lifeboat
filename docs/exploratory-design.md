@@ -76,7 +76,7 @@ The physical-backup tools all need access to the server's data directory or a re
 
 ### Globals
 
-Roles, role memberships and tablespaces are cluster-level and are not in any per-database dump. Each backup run also captures `pg_dumpall --globals-only`. On managed services the backup user cannot read password hashes, so `--no-role-passwords` is applied automatically when a first attempt fails on `pg_authid`, and the manifest records that passwords were not captured.
+Roles, role memberships and tablespaces are cluster-level and are not in any per-database dump. Each backup run also captures `pg_dumpall --globals-only`. On managed services the backup user cannot read password hashes. Before dumping, pg-lifeboat checks whether the connecting role can read `pg_authid` (`has_table_privilege`); if it cannot, `--no-role-passwords` is applied and the manifest records that passwords were not captured. *(Changed in the backup-and-restore change: the first draft retried after a failed attempt instead.)*
 
 ### Client version handling
 
@@ -146,8 +146,8 @@ The process is an orchestrator around the official PostgreSQL client tools. It d
 5. Dump globals → compress → encrypt → upload.
 6. For each database: spawn `pg_dump -Fc -Z0`, pipe stdout through zstd and optional encryption into a multipart upload. Compute SHA-256 and byte count on the way through. Capture stderr for the log.
 7. If `pg_dump` exits non-zero or the upload fails: abort that multipart upload, record the database as failed, continue with the rest.
-8. Write `manifest.json` last, with per-database status. Set status is `complete` only if every selected database succeeded, otherwise `partial`.
-9. Apply retention, send heartbeat/notification, exit code reflects set status.
+8. Write `manifest.json` last, with per-database status. Set status is `complete` when the roles file and every selected database were stored, `failed` when no database was stored, and `partial` otherwise.
+9. Apply retention, send heartbeat/notification. The exit code reflects the set status: 0 for `complete`, 3 for `partial`, 1 for `failed`.
 
 Compression is done by pg-lifeboat rather than by `pg_dump` (`-Z0`) so that behaviour is identical across client versions (built-in zstd only exists from PostgreSQL 16) and so compression can use multiple cores.
 
@@ -228,14 +228,21 @@ A bucket lifecycle rule to abort incomplete multipart uploads is recommended in 
 pg-lifeboat restore \
   [--set latest | <set-id>] \
   [--databases all | a,b,c] \
-  [--target-url postgres://…] \
-  [--rename app_production:app_restored] \
+  [--target-url <connection string>] \
+  [--rename old:new]... \
   [--globals] \
-  [--clean]
+  [--clean] \
+  [--no-owner] \
+  [--no-acl]
 ```
 
+`--target-url` overrides `PGL_RESTORE_TARGET_URL` (or `PGL_RESTORE_TARGET_URL_FILE`), which keeps the target's password off the command line. With neither, restore writes to the source server.
+
 - Default set is the latest `complete` one; `partial` sets must be named explicitly.
-- For each database: create it if missing (using owner/encoding/collation from the manifest), then stream S3 → decrypt → decompress → `pg_restore` stdin.
+- For each database: create it if missing, then stream S3 → decrypt → decompress → `pg_restore` stdin, verifying size and SHA-256 against the manifest. A missing database restored under its own name is created by `pg_restore --create`, which keeps every database-level setting; a renamed one is created from the owner, encoding, collation and locale provider in the manifest, without database-level settings.
+- All checks (set, databases, renames, versions, target state, owner roles) run before anything is changed, and every failed check is reported.
+- `--no-owner` and `--no-acl` are passed to `pg_restore`, for targets without the source's roles or with a restricted superuser (managed services). Without `--no-owner`, the owner role of every restored database must exist on the target or come from `--globals`.
+- The exit code is 0 when everything restored, 3 when some of it did, and 1 when the restore was refused or nothing was restored.
 - **Safe by default:** if the target database exists and is non-empty, restore refuses unless `--clean` is passed. `--clean` drops and recreates the database.
 - `--globals` applies roles first. It is off by default because role restore onto an existing server produces "already exists" noise and can change role attributes.
 - Client binaries are chosen to match the *target* server. Restoring to an older major version than the source is refused with a clear message.
@@ -258,13 +265,14 @@ Environment variables, prefixed `PGL_`. Standard `AWS_*` variables and IAM role 
 | `PGL_S3_PREFIX` | empty | |
 | `PGL_S3_ENDPOINT` | AWS | For R2, B2, MinIO and others |
 | `PGL_S3_REGION` | `us-east-1` | |
-| `PGL_S3_FORCE_PATH_STYLE` | `false` | Needed for MinIO |
+| `PGL_S3_FORCE_PATH_STYLE` | `false` | Needed by most S3-compatible services |
 | `PGL_RETENTION_COUNT` | none | Keep last N complete sets |
 | `PGL_RETENTION_DAYS` | none | Keep sets newer than N days |
 | `PGL_RETENTION_DAILY` | none | GFS: keep the newest complete set from each of the last N days |
 | `PGL_RETENTION_WEEKLY` | none | GFS: keep the newest complete set from each of the last N ISO weeks |
 | `PGL_RETENTION_MONTHLY` | none | GFS: keep the newest complete set from each of the last N months |
 | `PGL_COMPRESSION_LEVEL` | `3` | zstd level |
+| `PGL_RESTORE_TARGET_URL` | none | Server to restore onto; `--target-url` overrides it |
 | `PGL_ENCRYPTION_RECIPIENTS` | none | Comma-separated age public keys; enables encryption |
 | `PGL_ENCRYPTION_IDENTITY` | none | age private key, needed only for `restore` |
 | `PGL_HEARTBEAT_URL` | none | Pinged on success; `/fail` appended on failure |
@@ -293,7 +301,9 @@ Debian-slim base with PGDG client packages for majors 14–19, plus the pg-lifeb
 
 ### 6.8 Testing
 
-Integration tests are the ones that matter: spin up Postgres (one per supported major) and MinIO with Testcontainers, seed data, back up, restore into a fresh server, and compare schema and row counts. Unit tests cover selection rules, retention, manifest and part sizing. Retention tests are table-driven over synthetic set lists: gaps in the schedule, partial sets, several sets in one day, ISO weeks that cross a year boundary, and the newest-set safeguard.
+*(S3 test server: MinIO no longer publishes community images, so the backup-and-restore change uses SeaweedFS, pinned by digest, in its place.)*
+
+Integration tests are the ones that matter: spin up Postgres (one per supported major) and an S3-compatible server with Testcontainers, seed data, back up, restore into a fresh server, and compare schema and row counts. Unit tests cover selection rules, retention, manifest and part sizing. Retention tests are table-driven over synthetic set lists: gaps in the schedule, partial sets, several sets in one day, ISO weeks that cross a year boundary, and the newest-set safeguard.
 
 ## 7. Language choice
 
@@ -330,7 +340,7 @@ Decided on 2026-12-07:
 | Scope | Logical backups only. No PITR or physical backups. |
 | Client bundling | One image carrying clients for PostgreSQL 14–19 |
 | Encryption | In the MVP (age) |
-| Failed database in a run | Keep the rest; mark the set `partial` |
+| Failed database in a run | Keep the rest; mark the set `partial` (exit code 3), or `failed` when no database was stored |
 | Retention | pg-lifeboat deletes old sets itself when `PGL_RETENTION_*` is set. With none set it never deletes, so a write-only credential plus bucket lifecycle rules remains possible. |
 | GFS retention | In the MVP: daily, weekly and monthly tiers, combined with count and age rules as a union. No yearly tier for now. |
 | Licence and audience | Public open-source project, MIT |
@@ -341,7 +351,7 @@ No questions are open.
 ## 9. Proposed milestones
 
 1. **Skeleton.** Repo, config loading, connect and discover databases, select client version, Dockerfile, CI.
-2. **Backup and restore.** Streaming `pg_dump` → zstd → S3 multipart, globals, manifest, one-shot `backup` command; `list` and `restore` with database selection, rename, `--clean`, cross-server restore; integration tests against MinIO, including round-trip tests across supported majors.
+2. **Backup and restore.** Streaming `pg_dump` → zstd → S3 multipart, globals, manifest, one-shot `backup` command; `list` and `restore` with database selection, rename, `--clean`, cross-server restore; integration and end-to-end tests against an S3-compatible test server, including round-trip tests across supported majors.
 3. **Scheduling, hygiene and hardening.** Cron mode, run locking, retention, heartbeat, structured logs, exit codes, age encryption on backup and restore; `verify`, webhooks, metrics, managed-service testing (RDS and one other), README, examples, MIT licence file and release automation.
 
 A usable first release falls within milestone 3, once the scheduling and hygiene items are done and before the hardening items.

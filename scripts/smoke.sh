@@ -8,7 +8,7 @@
 #                    runs against (default "17"; CI uses "14 15 16 17 18 19")
 #
 # Asserts that the image runs the binary, bundles client tools for majors
-# 14-19 (each reporting its own major), runs as a non-root user, carries no
+# 14-19 including psql (each reporting its own major), runs as a non-root user, carries no
 # PostgreSQL server packages, carries a public CA bundle, and that `check`
 # succeeds against a real server with a read-only root filesystem and selects
 # the matching client tools.
@@ -57,17 +57,19 @@ fi
 versions=$(in_image sh -c '
   for dir in /usr/lib/postgresql/*/bin; do
     major=$(basename "$(dirname "$dir")")
-    for tool in pg_dump pg_dumpall pg_restore; do
+    for tool in pg_dump pg_dumpall pg_restore psql; do
       printf "%s %s %s\n" "$major" "$tool" "$("$dir/$tool" --version)"
     done
   done')
 for major in $(seq "$MIN_MAJOR" "$MAX_MAJOR"); do
-  count=$(grep -cE "^[0-9]+ pg_dump pg_dump \(PostgreSQL\) ${major}([.]|beta|rc)" <<<"$versions" || true)
-  if [ "$count" -eq 1 ]; then
-    pass "pg_dump reports major $major exactly once"
-  else
-    fail "pg_dump reports major $major $count times"
-  fi
+  for tool in pg_dump psql; do
+    count=$(grep -cE "^${major} ${tool} ${tool} \(PostgreSQL\) ${major}([.]|beta|rc)" <<<"$versions" || true)
+    if [ "$count" -eq 1 ]; then
+      pass "$tool --version in the $major directory reports major $major"
+    else
+      fail "$tool --version in the $major directory reports major $major $count times"
+    fi
+  done
 done
 dump_dirs=$(grep -c ' pg_dump pg_dump ' <<<"$versions" || true)
 if [ "$dump_dirs" -eq $((MAX_MAJOR - MIN_MAJOR + 1)) ]; then

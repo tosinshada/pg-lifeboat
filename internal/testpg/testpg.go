@@ -6,6 +6,8 @@ package testpg
 
 import (
 	"context"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"testing"
@@ -101,4 +103,39 @@ func Start(t *testing.T, password string) Server {
 	}
 
 	return Server{Major: major, Password: password, URL: url, Host: host, Port: int(port.Num())}
+}
+
+// Exec runs statements as the superuser in database "postgres".
+func (s Server) Exec(t *testing.T, stmts ...string) {
+	t.Helper()
+	s.ExecIn(t, "postgres", stmts...)
+}
+
+// ExecIn runs statements as the superuser in database db.
+func (s Server) ExecIn(t *testing.T, db string, stmts ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, s.URLAs("postgres", s.Password, db))
+	if err != nil {
+		t.Fatalf("connecting to %s: %v", db, err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	for _, stmt := range stmts {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+}
+
+// URLAs returns a URL connecting as user with password to database db.
+func (s Server) URLAs(user, password, db string) string {
+	u := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(user, password),
+		Host:     net.JoinHostPort(s.Host, strconv.Itoa(s.Port)),
+		Path:     "/" + db,
+		RawQuery: "sslmode=disable",
+	}
+	return u.String()
 }

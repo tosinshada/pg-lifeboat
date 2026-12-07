@@ -16,7 +16,7 @@ const (
 )
 
 // ToolNames are the client tools that must all be present.
-var ToolNames = []string{"pg_dump", "pg_dumpall", "pg_restore"}
+var ToolNames = []string{"pg_dump", "pg_dumpall", "pg_restore", "psql"}
 
 // Tools is the set of client tools selected for one major version.
 type Tools struct {
@@ -25,6 +25,7 @@ type Tools struct {
 	PgDump    string
 	PgDumpall string
 	PgRestore string
+	Psql      string
 }
 
 // Dir returns the directory searched for the tools of major under root.
@@ -56,7 +57,7 @@ func Locate(root string, major int) (Tools, error) {
 		return Tools{}, fmt.Errorf("client tools for PostgreSQL %d not found in %s: missing or not executable: %s",
 			major, dir, strings.Join(missing, ", "))
 	}
-	return Tools{Major: major, Dir: dir, PgDump: paths[0], PgDumpall: paths[1], PgRestore: paths[2]}, nil
+	return Tools{Major: major, Dir: dir, PgDump: paths[0], PgDumpall: paths[1], PgRestore: paths[2], Psql: paths[3]}, nil
 }
 
 func exeSuffix() string {

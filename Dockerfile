@@ -49,7 +49,7 @@ RUN set -eux; \
     for major in $PG_MAJORS; do packages="$packages postgresql-client-$major"; done; \
     apt-get install -y --no-install-recommends $packages; \
     for major in $PG_MAJORS; do \
-      for tool in pg_dump pg_dumpall pg_restore; do \
+      for tool in pg_dump pg_dumpall pg_restore psql; do \
         test -x "/usr/lib/postgresql/$major/bin/$tool"; \
       done; \
     done; \

@@ -46,6 +46,7 @@ var pgEnvKeywords = map[string]string{
 // leak through fmt or slog.
 type Connection struct {
 	pgx      *pgx.ConnConfig
+	kw       keywords
 	redacted string
 }
 
@@ -125,16 +126,23 @@ func (c Connection) hosts() []string {
 	return out
 }
 
-// parseConnection builds connection settings from PGL_DATABASE_URL, or from
-// the PG* variables when it is unset. Parse errors are replaced with a
-// message that does not echo the input.
-func parseConnection(l *loader, connString string, explicit bool) (Connection, bool) {
+// connSource names where a connection string came from, for messages.
+type connSource struct {
+	// name is the variable or flag named in problems.
+	name string
+	// envFallback allows the PG* variables when no string is given.
+	envFallback bool
+}
+
+// parseConnection builds connection settings from a connection string, or
+// from the PG* variables when it is unset and the source allows that. Parse
+// errors are replaced with a message that does not echo the input.
+func parseConnection(l *loader, src connSource, connString string, explicit bool) (Connection, bool) {
 	sslmode := ""
 	if explicit {
 		sslmode = sslModeFromConnString(connString)
 	} else {
-		if host, ok := l.lookup("PGHOST"); !ok || host == "" {
-			l.problem("%s is required (or set PGHOST and the related PG* variables)", EnvDatabaseURL)
+		if !src.envFallback {
 			return Connection{}, false
 		}
 		connString = keywordStringFromEnv(l.lookup)
@@ -147,19 +155,45 @@ func parseConnection(l *loader, connString string, explicit bool) (Connection, b
 		}
 	}
 
-	parsed, err := pgx.ParseConfig(connString)
-	if err != nil {
-		source := EnvDatabaseURL
+	problem := func() (Connection, bool) {
+		name := src.name
 		if !explicit {
-			source = "PG* environment variables"
+			name = "PG* environment variables"
 		}
-		l.problem("%s: cannot be parsed as a PostgreSQL connection string (URL or keyword/value form)", source)
+		l.problem("%s: cannot be parsed as a PostgreSQL connection string (URL or keyword/value form)", name)
 		return Connection{}, false
 	}
+	parsed, err := pgx.ParseConfig(connString)
+	if err != nil {
+		return problem()
+	}
+	kw, err := parseKeywords(connString)
+	if err != nil {
+		return problem()
+	}
+	// pgx fills unset settings from the PG* variables; do the same so the
+	// client tools, which get a clean environment, see the same settings.
+	for envName, keyword := range pgEnvKeywords {
+		if _, set := kw[keyword]; set {
+			continue
+		}
+		if v, ok := l.lookup(envName); ok && v != "" {
+			kw[keyword] = v
+		}
+	}
+	if _, set := kw["user"]; !set && parsed.User != "" {
+		kw["user"] = parsed.User
+	}
 
-	conn := Connection{pgx: parsed}
+	conn := Connection{pgx: parsed, kw: kw}
 	conn.redacted = redactedTarget(conn, sslmode)
 	return conn, true
+}
+
+// hasEnvConnection reports whether the PG* fallback provides a host.
+func hasEnvConnection(lookup LookupFunc) bool {
+	host, ok := lookup("PGHOST")
+	return ok && host != ""
 }
 
 // keywordStringFromEnv renders the PG* variables as a keyword/value string.
@@ -172,16 +206,10 @@ func keywordStringFromEnv(lookup LookupFunc) string {
 	var parts []string
 	for _, name := range names {
 		if v, ok := lookup(name); ok && v != "" {
-			parts = append(parts, pgEnvKeywords[name]+"="+quoteKeywordValue(v))
+			parts = append(parts, pgEnvKeywords[name]+"="+quoteConnValue(v))
 		}
 	}
 	return strings.Join(parts, " ")
-}
-
-func quoteKeywordValue(v string) string {
-	v = strings.ReplaceAll(v, `\`, `\\`)
-	v = strings.ReplaceAll(v, `'`, `\'`)
-	return "'" + v + "'"
 }
 
 var keywordSSLMode = regexp.MustCompile(`(?:^|\s)sslmode\s*=\s*'?([A-Za-z-]+)`)

@@ -9,10 +9,14 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/tosinshada/pg-lifeboat/internal/config"
+	"github.com/tosinshada/pg-lifeboat/internal/pgtool"
+	"github.com/tosinshada/pg-lifeboat/internal/restore"
+	"github.com/tosinshada/pg-lifeboat/internal/storage"
 )
 
 // Exit codes.
@@ -20,7 +24,18 @@ const (
 	ExitOK      = 0
 	ExitFailure = 1
 	ExitUsage   = 2
+	// ExitPartial means a backup or restore ran to the end with some, but
+	// not all, of its work failed.
+	ExitPartial = 3
 )
+
+// PartialError marks a run that finished partially (exit code 3).
+type PartialError struct {
+	Err error
+}
+
+func (e *PartialError) Error() string { return e.Err.Error() }
+func (e *PartialError) Unwrap() error { return e.Err }
 
 // UsageError marks an invalid invocation or configuration (exit code 2).
 type UsageError struct {
@@ -46,6 +61,10 @@ func ExitCode(err error) int {
 	if errors.As(err, &cfgErr) {
 		return ExitUsage
 	}
+	var partial *PartialError
+	if errors.As(err, &partial) {
+		return ExitPartial
+	}
 	return ExitFailure
 }
 
@@ -57,6 +76,15 @@ type Options struct {
 	Stderr io.Writer
 	// Discoverer connects to the server; nil uses the real implementation.
 	Discoverer Discoverer
+	// OpenStore opens the bucket; nil uses the S3 implementation.
+	OpenStore func(ctx context.Context, st config.Storage) (storage.Store, error)
+	// RunTool runs client tools; nil uses pgtool.Run.
+	RunTool func(ctx context.Context, c pgtool.Command) error
+	// Now returns the current time; nil uses time.Now.
+	Now func() time.Time
+	// Target connects to the restore target; nil uses the real
+	// implementation.
+	Target restore.Connector
 }
 
 // state is shared between the commands of one run.
@@ -87,6 +115,20 @@ func Run(ctx context.Context, opts Options) int {
 	}
 	if opts.Discoverer == nil {
 		opts.Discoverer = serverDiscoverer{}
+	}
+	if opts.OpenStore == nil {
+		opts.OpenStore = func(ctx context.Context, st config.Storage) (storage.Store, error) {
+			return storage.New(ctx, st)
+		}
+	}
+	if opts.RunTool == nil {
+		opts.RunTool = pgtool.Run
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Target == nil {
+		opts.Target = restore.ServerConnector{}
 	}
 
 	st := &state{opts: opts}
@@ -148,7 +190,7 @@ func newRootCommand(st *state) *cobra.Command {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return usageError(cmd, err)
 	})
-	root.AddCommand(newVersionCommand(), newCheckCommand(st))
+	root.AddCommand(newVersionCommand(), newCheckCommand(st), newBackupCommand(st), newListCommand(st), newRestoreCommand(st))
 	return root
 }
 

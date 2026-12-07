@@ -18,7 +18,9 @@ func ValidServerName(name string) bool {
 
 // resolveServerName returns PGL_SERVER_NAME when set and valid, otherwise a
 // name derived from the connection's single TCP host.
-func resolveServerName(l *loader, value string, explicit bool, conn Connection, connOK bool) string {
+// nameRequired reports a missing name when there is no connection to derive
+// it from.
+func resolveServerName(l *loader, value string, explicit bool, conn Connection, connOK, nameRequired bool) string {
 	if explicit {
 		if !ValidServerName(value) {
 			l.problem("%s: %q is invalid; use 1 to 63 letters, digits, '.', '_' or '-' (not \".\" or \"..\")", EnvServerName, value)
@@ -27,6 +29,9 @@ func resolveServerName(l *loader, value string, explicit bool, conn Connection, 
 		return value
 	}
 	if !connOK {
+		if nameRequired {
+			l.problem("%s is required when no connection settings are configured", EnvServerName)
+		}
 		return ""
 	}
 	hosts := conn.hosts()

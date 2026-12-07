@@ -4,14 +4,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// Variable names recognised in this milestone.
+// Recognised variable names.
 const (
 	EnvDatabaseURL      = "PGL_DATABASE_URL"
 	EnvDatabases        = "PGL_DATABASES"
@@ -21,6 +23,16 @@ const (
 	EnvPGClientRoot     = "PGL_PG_CLIENT_ROOT"
 	EnvLogLevel         = "PGL_LOG_LEVEL"
 	EnvLogFormat        = "PGL_LOG_FORMAT"
+	EnvS3Bucket         = "PGL_S3_BUCKET"
+	EnvS3Prefix         = "PGL_S3_PREFIX"
+	EnvS3Endpoint       = "PGL_S3_ENDPOINT"
+	EnvS3Region         = "PGL_S3_REGION"
+	EnvS3ForcePathStyle = "PGL_S3_FORCE_PATH_STYLE"
+	EnvCompressionLevel = "PGL_COMPRESSION_LEVEL"
+	EnvRestoreTargetURL = "PGL_RESTORE_TARGET_URL"
+
+	// FlagTargetURL is the restore flag that overrides PGL_RESTORE_TARGET_URL.
+	FlagTargetURL = "--target-url"
 
 	// FileSuffix turns a secret variable name into the name of the variable
 	// that points at a file holding its value.
@@ -34,6 +46,10 @@ const (
 	DefaultPGClientRoot   = "/usr/lib/postgresql"
 	DefaultLogLevel       = "info"
 	DefaultLogFormat      = LogFormatText
+	DefaultS3Region       = "us-east-1"
+	DefaultCompression    = 3
+	MinCompression        = 1
+	MaxCompression        = 19
 )
 
 // Log formats accepted by PGL_LOG_FORMAT.
@@ -55,10 +71,31 @@ type DatabaseSelection struct {
 	Names []string
 }
 
+// Storage holds the bucket settings. Credentials are not part of it: they
+// come from the standard AWS sources.
+type Storage struct {
+	// Bucket is empty when storage is not configured.
+	Bucket string
+	// Prefix has no leading or trailing '/'.
+	Prefix   string
+	Endpoint string
+	Region   string
+	// ForcePathStyle puts the bucket name in the path.
+	ForcePathStyle bool
+}
+
+// Configured reports whether a bucket is set.
+func (s Storage) Configured() bool { return s.Bucket != "" }
+
 // Config is the validated configuration. It is safe to print: the connection
 // settings it holds only ever render in redacted form.
 type Config struct {
-	Connection       Connection
+	// Connection is the source server; IsSet is false when the command did
+	// not need it and none was configured.
+	Connection Connection
+	// RestoreTarget is the server to restore onto; IsSet is false when none
+	// was given.
+	RestoreTarget    Connection
 	ServerName       string
 	Databases        DatabaseSelection
 	ExcludeDatabases []string
@@ -66,6 +103,53 @@ type Config struct {
 	PGClientRoot     string
 	LogLevel         slog.Level
 	LogFormat        string
+	Storage          Storage
+	CompressionLevel int
+}
+
+// Requirement says whether a command needs a group of settings.
+type Requirement int
+
+// Requirement levels.
+const (
+	// Unused settings are not read or validated.
+	Unused Requirement = iota
+	// Optional settings are validated when present.
+	Optional
+	// Required settings must be present.
+	Required
+)
+
+// Profile states what one command requires.
+type Profile struct {
+	// Source is the source connection requirement.
+	Source Requirement
+	// SourceOptionalWithTarget relaxes Source to Optional when a restore
+	// target is configured.
+	SourceOptionalWithTarget bool
+	// Storage is the requirement for PGL_S3_BUCKET.
+	Storage Requirement
+	// ReadTarget reads the restore target (PGL_RESTORE_TARGET_URL or
+	// TargetURL).
+	ReadTarget bool
+	// TargetURL is the --target-url flag value; when not empty it overrides
+	// PGL_RESTORE_TARGET_URL.
+	TargetURL string
+}
+
+// Profiles of the commands.
+var (
+	ProfileCheck  = Profile{Source: Required, Storage: Optional}
+	ProfileBackup = Profile{Source: Required, Storage: Required}
+	ProfileList   = Profile{Source: Optional, Storage: Required}
+)
+
+// ProfileRestore returns the restore profile with the --target-url value.
+func ProfileRestore(targetURL string) Profile {
+	return Profile{
+		Source: Required, SourceOptionalWithTarget: true,
+		Storage: Required, ReadTarget: true, TargetURL: targetURL,
+	}
 }
 
 // Error is a configuration error. It lists every problem found in one load.
@@ -99,6 +183,13 @@ var variables = []variable{
 	{name: EnvPGClientRoot, def: DefaultPGClientRoot, description: "client tool root"},
 	{name: EnvLogLevel, def: DefaultLogLevel, description: "log level"},
 	{name: EnvLogFormat, def: DefaultLogFormat, description: "log format"},
+	{name: EnvS3Bucket, description: "bucket"},
+	{name: EnvS3Prefix, description: "key prefix"},
+	{name: EnvS3Endpoint, description: "S3 endpoint"},
+	{name: EnvS3Region, def: DefaultS3Region, description: "S3 region"},
+	{name: EnvS3ForcePathStyle, def: "false", description: "path-style addressing"},
+	{name: EnvCompressionLevel, def: strconv.Itoa(DefaultCompression), description: "compression level"},
+	{name: EnvRestoreTargetURL, allowsFile: true, description: "restore target connection string"},
 }
 
 // loader accumulates problems while reading variables.
@@ -169,14 +260,18 @@ func describeFileError(err error) error {
 	return err
 }
 
-// Load reads and validates the configuration through lookup. On failure it
-// returns an *Error listing every problem found; no connection is attempted.
-func Load(lookup LookupFunc) (*Config, error) {
+// Load reads and validates the configuration through lookup, requiring the
+// settings profile names. On failure it returns an *Error listing every
+// problem found; no connection is attempted.
+func Load(lookup LookupFunc, profile Profile) (*Config, error) {
 	l := &loader{lookup: lookup}
 	values := make(map[string]string, len(variables))
 	explicit := make(map[string]bool, len(variables))
 	failed := make(map[string]bool, len(variables))
 	for _, v := range variables {
+		if v.name == EnvRestoreTargetURL && (!profile.ReadTarget || profile.TargetURL != "") {
+			continue
+		}
 		before := len(l.problems)
 		values[v.name], explicit[v.name] = l.get(v)
 		failed[v.name] = len(l.problems) > before
@@ -184,15 +279,45 @@ func Load(lookup LookupFunc) (*Config, error) {
 
 	cfg := &Config{}
 
-	// Connection settings and server name.
+	// Restore target, read first because it relaxes the source requirement.
+	targetGiven := false
+	if profile.ReadTarget {
+		src := connSource{name: EnvRestoreTargetURL}
+		targetString, targetExplicit := values[EnvRestoreTargetURL], explicit[EnvRestoreTargetURL]
+		if profile.TargetURL != "" {
+			src.name, targetString, targetExplicit = FlagTargetURL, profile.TargetURL, true
+		}
+		targetGiven = targetExplicit || failed[EnvRestoreTargetURL]
+		if targetExplicit {
+			if conn, ok := parseConnection(l, src, targetString, true); ok {
+				cfg.RestoreTarget = conn
+			}
+		}
+	}
+
+	// Source connection and server name.
+	source := profile.Source
+	if profile.SourceOptionalWithTarget && targetGiven && source == Required {
+		source = Optional
+	}
 	conn, connOK := Connection{}, false
-	if !failed[EnvDatabaseURL] {
-		conn, connOK = parseConnection(l, values[EnvDatabaseURL], explicit[EnvDatabaseURL])
+	sourceGiven := explicit[EnvDatabaseURL] || failed[EnvDatabaseURL] || hasEnvConnection(lookup)
+	switch {
+	case source == Unused:
+	case failed[EnvDatabaseURL]:
+	case sourceGiven:
+		conn, connOK = parseConnection(l, connSource{name: EnvDatabaseURL, envFallback: true},
+			values[EnvDatabaseURL], explicit[EnvDatabaseURL])
+	case source == Required:
+		l.problem("%s is required (or set PGHOST and the related PG* variables)", EnvDatabaseURL)
 	}
 	if connOK {
 		cfg.Connection = conn
 	}
-	cfg.ServerName = resolveServerName(l, values[EnvServerName], explicit[EnvServerName], conn, connOK)
+	// Without a configured source the name cannot be derived; when the source
+	// is required, its own problem already says what is missing.
+	nameRequired := !sourceGiven && source != Required
+	cfg.ServerName = resolveServerName(l, values[EnvServerName], explicit[EnvServerName], conn, connOK, nameRequired)
 
 	// Database selection.
 	cfg.Databases = parseSelection(l, values[EnvDatabases])
@@ -230,10 +355,65 @@ func Load(lookup LookupFunc) (*Config, error) {
 		l.problem("%s: %q is not one of text, json", EnvLogFormat, values[EnvLogFormat])
 	}
 
+	// Storage and compression.
+	if profile.Storage != Unused {
+		cfg.Storage = parseStorage(l, values, profile.Storage)
+		cfg.CompressionLevel = parseCompression(l, values[EnvCompressionLevel])
+	}
+
 	if len(l.problems) > 0 {
 		return nil, &Error{Problems: l.problems}
 	}
 	return cfg, nil
+}
+
+// parseStorage validates the PGL_S3_* settings.
+func parseStorage(l *loader, values map[string]string, req Requirement) Storage {
+	st := Storage{
+		Bucket: strings.TrimSpace(values[EnvS3Bucket]),
+		Prefix: strings.Trim(strings.TrimSpace(values[EnvS3Prefix]), "/"),
+		Region: strings.TrimSpace(values[EnvS3Region]),
+	}
+	if st.Bucket == "" && req == Required {
+		l.problem("%s is required", EnvS3Bucket)
+	}
+	if st.Region == "" {
+		st.Region = DefaultS3Region
+	}
+	if ep := strings.TrimSpace(values[EnvS3Endpoint]); ep != "" {
+		if validEndpoint(ep) {
+			st.Endpoint = ep
+		} else {
+			// The value is not echoed: it may hold credentials.
+			l.problem("%s: must be an http or https URL with a host and no credentials, query or fragment (example: https://s3.example.com:9000)", EnvS3Endpoint)
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(values[EnvS3ForcePathStyle])) {
+	case "true":
+		st.ForcePathStyle = true
+	case "false":
+	default:
+		l.problem("%s: %q is not one of true, false", EnvS3ForcePathStyle, values[EnvS3ForcePathStyle])
+	}
+	return st
+}
+
+func validEndpoint(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.Hostname() != "" &&
+		u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.Opaque == ""
+}
+
+func parseCompression(l *loader, value string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < MinCompression || n > MaxCompression {
+		l.problem("%s: %q must be an integer from %d to %d", EnvCompressionLevel, value, MinCompression, MaxCompression)
+		return 0
+	}
+	return n
 }
 
 // ParseList splits a comma-separated list, trimming whitespace, dropping empty
@@ -290,9 +470,11 @@ func (c Config) String() string {
 	if !c.Databases.All {
 		mode = strings.Join(c.Databases.Names, ",")
 	}
-	return fmt.Sprintf("server=%s connection=%s databases=%s exclude=%s connect_timeout=%s client_root=%s log_level=%s log_format=%s",
-		c.ServerName, c.Connection.Redacted(), mode, strings.Join(c.ExcludeDatabases, ","),
-		c.ConnectTimeout, c.PGClientRoot, c.LogLevel, c.LogFormat)
+	return fmt.Sprintf("server=%s connection=%s restore_target=%s databases=%s exclude=%s connect_timeout=%s client_root=%s log_level=%s log_format=%s"+
+		" s3_bucket=%s s3_prefix=%s s3_endpoint=%s s3_region=%s s3_force_path_style=%t compression_level=%d",
+		c.ServerName, c.Connection.Redacted(), c.RestoreTarget.Redacted(), mode, strings.Join(c.ExcludeDatabases, ","),
+		c.ConnectTimeout, c.PGClientRoot, c.LogLevel, c.LogFormat,
+		c.Storage.Bucket, c.Storage.Prefix, c.Storage.Endpoint, c.Storage.Region, c.Storage.ForcePathStyle, c.CompressionLevel)
 }
 
 // GoString keeps %#v from printing the connection internals.
@@ -310,5 +492,12 @@ func (c Config) LogValue() slog.Value {
 		slog.String("client_root", c.PGClientRoot),
 		slog.String("log_level", c.LogLevel.String()),
 		slog.String("log_format", c.LogFormat),
+		slog.String("restore_target", c.RestoreTarget.Redacted()),
+		slog.String("s3_bucket", c.Storage.Bucket),
+		slog.String("s3_prefix", c.Storage.Prefix),
+		slog.String("s3_endpoint", c.Storage.Endpoint),
+		slog.String("s3_region", c.Storage.Region),
+		slog.Bool("s3_force_path_style", c.Storage.ForcePathStyle),
+		slog.Int("compression_level", c.CompressionLevel),
 	)
 }
