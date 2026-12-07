@@ -55,13 +55,16 @@ func SetIDs(ctx context.Context, st Store, l Layout) ([]string, error) {
 // FindSets lists the server's sets newest first and classifies each by its
 // manifest. A missing manifest makes a set incomplete, one that cannot be
 // parsed (or is in a newer format) unreadable; neither stops the listing.
-// Other storage errors do.
+// Other storage errors do. A set folder with no manifest and no objects is
+// left out: some S3-compatible servers, SeaweedFS among them, keep a
+// folder after every object in it is deleted.
 func FindSets(ctx context.Context, st Store, l Layout) ([]Set, error) {
 	ids, err := SetIDs(ctx, st, l)
 	if err != nil {
 		return nil, err
 	}
 	sets := make([]Set, len(ids))
+	empty := make([]bool, len(ids))
 	errs := make([]error, len(ids))
 	sem := make(chan struct{}, manifestFetchers)
 	var wg sync.WaitGroup
@@ -72,13 +75,24 @@ func FindSets(ctx context.Context, st Store, l Layout) ([]Set, error) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			sets[i], errs[i] = ReadSet(ctx, st, l, id)
+			if errs[i] == nil && sets[i].Status == StatusIncomplete {
+				var keys []string
+				keys, errs[i] = st.ListKeys(ctx, l.SetPath(id))
+				empty[i] = errs[i] == nil && len(keys) == 0
+			}
 		}()
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	return sets, nil
+	out := sets[:0]
+	for i, s := range sets {
+		if !empty[i] {
+			out = append(out, s)
+		}
+	}
+	return out, nil
 }
 
 // ReadSet fetches and classifies one set's manifest. Only storage errors

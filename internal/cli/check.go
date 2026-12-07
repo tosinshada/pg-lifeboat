@@ -69,6 +69,44 @@ type checkReport struct {
 	RolePasswords bool
 	Databases     []pgserver.Database
 	Storage       *storageReport
+	Settings      settingsReport
+}
+
+// settingsReport is the backup settings section: what backup and schedule
+// will do besides dumping.
+type settingsReport struct {
+	Schedule   string
+	Retention  string
+	Heartbeat  string
+	Encryption string
+}
+
+// backupSettings describes the scheduling, retention, heartbeat and
+// encryption settings. Nothing is contacted.
+func backupSettings(cfg *config.Config, now time.Time) settingsReport {
+	r := settingsReport{
+		Schedule:   "not set; the schedule command needs " + config.EnvSchedule,
+		Retention:  "off",
+		Heartbeat:  "not set",
+		Encryption: "off; backups are not encrypted",
+	}
+	if s := cfg.Schedule; s != nil {
+		loc := s.Location()
+		r.Schedule = fmt.Sprintf("%s (%s)", s.String(), loc.String())
+		if next, ok := s.Next(now); ok {
+			r.Schedule += "; next run " + formatRunTime(next, loc)
+		}
+	}
+	if cfg.Retention.Configured() {
+		r.Retention = cfg.Retention.String()
+	}
+	if cfg.Heartbeat.IsSet() {
+		r.Heartbeat = cfg.Heartbeat.String()
+	}
+	if cfg.Encryption.Enabled() {
+		r.Encryption = fmt.Sprintf("age, %d recipient(s)", len(cfg.Encryption.Recipients))
+	}
+	return r
 }
 
 // storageReport is the storage section; nil when no bucket is configured.
@@ -139,6 +177,7 @@ func runCheck(ctx context.Context, st *state, stdout io.Writer) (err error) {
 		Tools:         tools,
 		RolePasswords: passwords,
 		Databases:     selected,
+		Settings:      backupSettings(cfg, st.opts.Now()),
 	}
 	if cfg.Storage.Configured() {
 		report.Storage, err = checkStorage(ctx, st, cfg)
@@ -220,6 +259,16 @@ func writeReport(w io.Writer, r checkReport) error {
 			return err
 		}
 		_, _ = fmt.Fprintf(&b, "  The bucket can be listed; write permission is not verified.\n")
+	}
+
+	_, _ = fmt.Fprintf(&b, "\nBackup settings:\n")
+	tw = tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintf(tw, "  Schedule:\t%s\n", r.Settings.Schedule)
+	_, _ = fmt.Fprintf(tw, "  Retention:\t%s\n", r.Settings.Retention)
+	_, _ = fmt.Fprintf(tw, "  Heartbeat:\t%s\n", r.Settings.Heartbeat)
+	_, _ = fmt.Fprintf(tw, "  Encryption:\t%s\n", r.Settings.Encryption)
+	if err := tw.Flush(); err != nil {
+		return err
 	}
 
 	_, err := io.WriteString(w, b.String())

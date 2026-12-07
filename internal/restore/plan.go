@@ -9,10 +9,13 @@ import (
 	"sort"
 	"strings"
 
+	"filippo.io/age"
+
 	"github.com/tosinshada/pg-lifeboat/internal/manifest"
 	"github.com/tosinshada/pg-lifeboat/internal/pgclient"
 	"github.com/tosinshada/pg-lifeboat/internal/pgserver"
 	"github.com/tosinshada/pg-lifeboat/internal/storage"
+	"github.com/tosinshada/pg-lifeboat/internal/stream"
 )
 
 // Latest names the latest complete set.
@@ -79,6 +82,9 @@ type Options struct {
 	Clean     bool
 	NoOwner   bool
 	NoACL     bool
+	// Identities are the age identities for an encrypted set; ignored for an
+	// unencrypted one.
+	Identities []*age.HybridIdentity
 }
 
 // TargetDatabase is an existing database on the target.
@@ -152,6 +158,9 @@ type Plan struct {
 	Roles   *RolesSelection
 	NoOwner bool
 	NoACL   bool
+	// Stage reads the set's stored objects: decryption for an encrypted
+	// set, the identity stage otherwise.
+	Stage stream.Stage
 	// Items are in source name order.
 	Items []Item
 	// Warnings are shown before the restore starts.
@@ -190,6 +199,13 @@ func Build(m *manifest.Manifest, opts Options, target Target, roles RolesInput) 
 	var causes []error
 	refuse := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	plan := &Plan{Manifest: m, Globals: opts.Globals, NoOwner: opts.NoOwner, NoACL: opts.NoACL}
+
+	// Encryption.
+	stage, encErr := Decryption(m, opts.Identities)
+	if encErr != nil {
+		refuse("%s", encErr.Error())
+	}
+	plan.Stage = stage
 
 	// Version rule.
 	src, dst := m.Server.Major(), target.Version.Major
@@ -315,6 +331,8 @@ func Build(m *manifest.Manifest, opts Options, target Target, roles RolesInput) 
 		switch {
 		case !m.Globals.Stored():
 			refuse("--globals was given but set %s has no stored roles file", m.SetID)
+		case encErr != nil:
+			// The roles file cannot be read; the encryption refusal says why.
 		case roles.Err != nil:
 			refuse("%s", roles.Err.Error())
 			causes = append(causes, roles.Err)

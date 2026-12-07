@@ -22,7 +22,7 @@ See `proposal.md` for the motivation. The code this change builds on:
 **Non-Goals:**
 - Locking across processes or containers. One container per server is the documented model. Two schedulers for the same server produce duplicate sets but never corrupt each other's.
 - Catching up on runs missed while the process was down, and a "run on start" option.
-- SSH or plugin age recipients and identities, passphrase-encrypted identity files, and key rotation or re-encryption of old sets.
+- Classic X25519, SSH or plugin age recipients and identities, passphrase-encrypted identity files, and key rotation or re-encryption of old sets.
 - A heartbeat "start" signal, request bodies, or a separate failure URL setting.
 - Signing images (cosign) and publishing standalone binaries.
 
@@ -98,8 +98,9 @@ The S3 store falls back to one `DeleteObject` per key when the endpoint rejects 
 ### D6. Encryption as a `stream.Stage` (`internal/crypt`)
 
 - Dependency: `filippo.io/age`, the reference implementation, which uses only the standard library and `x/crypto`. It streams in 64 KiB authenticated chunks, so memory stays constant.
-- `crypt.Encrypter{Recipients []*age.X25519Recipient}` implements `WrapWriter` with `age.Encrypt`. `crypt.Decrypter{Identities []*age.X25519Identity}` implements `WrapReader` with `age.Decrypt`. The existing order (zstd → age → hash) means the manifest's size and SHA-256 cover the ciphertext, as the `encryption` spec requires. The stored-object checksum is still checked before decryption is trusted.
-- Recipients are parsed with `age.ParseX25519Recipient`. Identities are parsed with `age.ParseIdentities` (which skips comments and blank lines), and anything that is not an `*age.X25519Identity` is rejected. Restricting to X25519 keeps matching (below) possible without I/O, and the manifest stores recipient strings, so adding other types later needs no format change.
+- `crypt.Age{Recipients []*age.HybridRecipient; Identities []*age.HybridIdentity}` implements `WrapWriter` with `age.Encrypt` and `WrapReader` with `age.Decrypt`. The existing order (zstd → age → hash) means the manifest's size and SHA-256 cover the ciphertext, as the `encryption` spec requires. The stored-object checksum is still checked before decryption is trusted.
+- **Post-quantum keys only.** Recipients are parsed with `age.ParseHybridRecipient` (`age1pq1…`, ML-KEM-768 + X25519) and identities line by line with `age.ParseHybridIdentity` (`AGE-SECRET-KEY-PQ-1…`), skipping blank and `#` lines. age v1.4 deprecates classic X25519 keys, `age-keygen` generates hybrid keys by default, and age refuses to encrypt one file to both kinds, so accepting classic keys would only add a configuration error for mixes and keys that a future quantum computer could break. Classic keys get a dedicated error that points to `age-keygen`. Nothing has been released, so no stored set uses classic keys. The manifest stores recipient strings, so another key type could be added later without a format change.
+- Hybrid public keys are about 1,950 characters. The manifest and the age header of each object grow by about 2 KB and 1 KB per recipient, which is negligible. `list --set` shows each recipient shortened to its first and last characters.
 - **Planning-time match.** For an encrypted set, restore computes `identity.Recipient().String()` for each identity and intersects the results with `manifest.encryption.recipients`. An empty intersection, or a missing identity, becomes a refusal collected with the other plan checks, with nothing changed. If someone edits the manifest's recipient list, the planning check can pass and decryption still fails. That case is caught per object, as a failed database (spec: "Encrypted objects are authenticated on restore").
 - `backup.Deps.Stage` is set from config. In `internal/restore`, the stage comes from the plan (Decrypter for encrypted sets, Identity otherwise) and is used for both dumps and the roles file. If `restore-globals-existing-roles` lands first, its planning-time roles-file read must go through the same stage. If this change lands first, that change picks it up when it rebases. Tasks call this out.
 
@@ -135,7 +136,7 @@ New fields on `config.Config`: `Schedule *cron.Schedule` (parsed) with `Location
 
 ### D12. Docs and example
 
-- `examples/compose/compose.yaml` plus `examples/compose/pg-lifeboat.env.example`. It shows a `postgres` service and a `pg-lifeboat` service with `read_only: true`, `restart: unless-stopped`, the connection string from a Compose secret through `PGL_DATABASE_URL_FILE`, a schedule, GFS retention, a heartbeat and encryption recipients. CI validates the file with `docker compose config -q`.
+- `examples/compose/compose.yaml` plus `examples/compose/pg-lifeboat.env.example`. It shows a `postgres` service and a `pg-lifeboat` service with `read_only: true`, `restart: unless-stopped`, every setting from one `.env` file (the connection through the standard `PGHOST`, `PGUSER` and `PGPASSWORD` variables, with the `_FILE` variables documented as the hardening option), a schedule, GFS retention, a heartbeat and encryption recipients. CI validates the file with `docker compose config -q`.
 - The README gains Scheduling, Retention, Heartbeat, Encryption (including "store the identity away from the backup host; consider two recipients") and Releases sections. It also updates the status banner and the storage-permissions text. No Kubernetes content.
 
 ## Risks / Trade-offs

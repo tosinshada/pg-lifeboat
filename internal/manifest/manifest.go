@@ -59,32 +59,102 @@ type Tool struct {
 	PgDumpVersion string `json:"pg_dump_version"`
 }
 
-// Encryption is null in this format; a later change fills it in. It keeps
-// whatever JSON it was decoded from.
+// EncryptionAge is the only encryption method written in format 1.
+const EncryptionAge = "age"
+
+// Encryption describes how a set's objects are encrypted. The zero value is
+// an unencrypted set and is written as null. A value of a shape this version
+// does not know is kept as decoded, so that Known reports it and it is
+// written back unchanged.
 type Encryption struct {
-	raw json.RawMessage
+	// Method is "age" for an encrypted set this version understands, and
+	// empty otherwise.
+	Method string
+	// Recipients are the age recipients the set was encrypted to.
+	Recipients []string
+	raw        json.RawMessage
+}
+
+// AgeEncryption returns the record for a set encrypted to recipients.
+func AgeEncryption(recipients []string) Encryption {
+	return Encryption{Method: EncryptionAge, Recipients: append([]string(nil), recipients...)}
 }
 
 // IsNone reports whether the set is unencrypted.
 func (e Encryption) IsNone() bool {
-	return len(e.raw) == 0 || string(e.raw) == "null"
+	return e.Method == "" && (len(e.raw) == 0 || string(e.raw) == "null")
 }
 
-// MarshalJSON writes null when no encryption is recorded.
-func (e Encryption) MarshalJSON() ([]byte, error) {
-	if e.IsNone() {
-		return []byte("null"), nil
+// Known reports whether this version can read the set: unencrypted, or age
+// with at least one recipient.
+func (e Encryption) Known() bool {
+	return e.IsNone() || (e.Method == EncryptionAge && len(e.Recipients) > 0)
+}
+
+// MethodName returns the method the manifest names, including one this
+// version does not know; empty when none is named.
+func (e Encryption) MethodName() string {
+	if e.Method != "" {
+		return e.Method
 	}
-	return e.raw, nil
+	var v struct {
+		Method string `json:"method"`
+	}
+	if len(e.raw) > 0 && json.Unmarshal(e.raw, &v) == nil {
+		return v.Method
+	}
+	return ""
 }
 
-// UnmarshalJSON keeps the raw value; null decodes to no encryption.
+// Describe returns "none", "age" or "unknown".
+func (e Encryption) Describe() string {
+	switch {
+	case e.IsNone():
+		return "none"
+	case e.Known():
+		return e.Method
+	default:
+		return "unknown"
+	}
+}
+
+type encryptionJSON struct {
+	Method     string   `json:"method"`
+	Recipients []string `json:"recipients"`
+}
+
+// MarshalJSON writes null when unencrypted.
+func (e Encryption) MarshalJSON() ([]byte, error) {
+	switch {
+	case e.Method != "":
+		return json.Marshal(encryptionJSON{Method: e.Method, Recipients: e.Recipients})
+	case e.IsNone():
+		return []byte("null"), nil
+	default:
+		return e.raw, nil
+	}
+}
+
+// UnmarshalJSON accepts null, the age form, and keeps any other value raw.
 func (e *Encryption) UnmarshalJSON(b []byte) error {
+	*e = Encryption{}
 	if string(b) == "null" {
-		e.raw = nil
 		return nil
 	}
 	e.raw = append(json.RawMessage(nil), b...)
+	var v encryptionJSON
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil //nolint:nilerr // an unknown shape is reported through Known
+	}
+	if v.Method != EncryptionAge || len(v.Recipients) == 0 {
+		return nil
+	}
+	for _, r := range v.Recipients {
+		if r == "" {
+			return nil
+		}
+	}
+	e.Method, e.Recipients = v.Method, v.Recipients
 	return nil
 }
 

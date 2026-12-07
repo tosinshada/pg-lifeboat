@@ -70,8 +70,6 @@ type Deps struct {
 	Store     storage.Store
 	Run       RunFunc
 	Logger    *slog.Logger
-	// Stage is the stage seam; nil means stream.Identity.
-	Stage stream.Stage
 }
 
 // Request is what to restore.
@@ -146,9 +144,6 @@ func Run(ctx context.Context, cfg *config.Config, req Request, deps Deps) (*Resu
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	if deps.Stage == nil {
-		deps.Stage = stream.Identity{}
-	}
 	layout := storage.Layout{Prefix: cfg.Storage.Prefix, Server: cfg.ServerName}
 
 	set, err := ChooseSet(ctx, deps.Store, layout, req.Set)
@@ -173,16 +168,21 @@ func Run(ctx context.Context, cfg *config.Config, req Request, deps Deps) (*Resu
 	if err != nil {
 		return nil, err
 	}
+	opts := req.Options
+	opts.Identities = cfg.Encryption.Identities
+	// The roles file is read through the same stage the plan uses. When
+	// the set cannot be decrypted, Build refuses and says why.
+	stage, encErr := Decryption(m, opts.Identities)
 	var roles RolesInput
-	if req.Options.Globals.Requested() && m.Globals.Stored() {
+	if opts.Globals.Requested() && m.Globals.Stored() && encErr == nil {
 		key := layout.Key(m.SetID, m.Globals.Key)
 		logger.Info("reading the roles file", "object", "s3://"+deps.Store.Bucket()+"/"+key)
-		roles.File, roles.Err = readRolesFile(ctx, deps.Store, key, Expected{Bytes: m.Globals.Bytes, SHA256: m.Globals.SHA256}, deps.Stage, rolesFileLimit)
+		roles.File, roles.Err = readRolesFile(ctx, deps.Store, key, Expected{Bytes: m.Globals.Bytes, SHA256: m.Globals.SHA256}, stage, rolesFileLimit)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 	}
-	plan, err := Build(m, req.Options, target, roles)
+	plan, err := Build(m, opts, target, roles)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +412,7 @@ func (e *executor) restoreDatabase(ctx context.Context, it Item) error {
 	}
 	key := e.layout.Key(e.plan.Manifest.SetID, it.Source.Key)
 	cmd := e.command(e.tools.PgRestore, PgRestoreArgs(e.conn, it, e.connDB, e.plan.NoOwner, e.plan.NoACL)...)
-	err := feedObject(ctx, e.deps.Store, e.deps.Run, key, Expected{Bytes: it.Source.Bytes, SHA256: it.Source.SHA256}, e.deps.Stage, cmd)
+	err := feedObject(ctx, e.deps.Store, e.deps.Run, key, Expected{Bytes: it.Source.Bytes, SHA256: it.Source.SHA256}, e.plan.Stage, cmd)
 	var exitErr *pgtool.ExitError
 	if errors.As(err, &exitErr) {
 		var lines []string

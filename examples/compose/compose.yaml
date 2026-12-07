@@ -1,0 +1,68 @@
+# pg-lifeboat next to a PostgreSQL server, backing it up on a schedule.
+#
+#   cp pg-lifeboat.env.example .env    # then fill in .env
+#   docker compose up -d
+#   docker compose logs -f pg-lifeboat
+#
+# Every setting, the database password and the bucket's keys included, comes
+# from .env as an ordinary environment variable. pg-lifeboat connects with the
+# standard PGHOST, PGUSER and PGPASSWORD variables, so the password is written
+# once and needs no URL encoding. The pg-lifeboat service runs the image's
+# default command, `schedule`, with a read-only root filesystem.
+#
+# Environment values are visible to anyone who can run `docker inspect` on
+# this host. Where that matters, or under Docker Swarm or a secret manager,
+# switch to file secrets and the *_FILE variables (see the README).
+name: pg-lifeboat-example
+
+services:
+  postgres:
+    image: postgres:${POSTGRES_MAJOR:-17}
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  pg-lifeboat:
+    image: ${PGL_IMAGE:-ghcr.io/tosinshada/pg-lifeboat:latest}
+    restart: unless-stopped
+    read_only: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # The server to back up. Every database on it is backed up.
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:-}
+      PGDATABASE: postgres
+      PGSSLMODE: disable
+      PGL_SERVER_NAME: ${PGL_SERVER_NAME:-example}
+      # When backups run, in the TZ time zone.
+      PGL_SCHEDULE: ${PGL_SCHEDULE:-0 2 * * *}
+      TZ: ${TZ:-UTC}
+      # Keep 7 daily, 4 weekly and 6 monthly sets.
+      PGL_RETENTION_DAILY: ${PGL_RETENTION_DAILY:-7}
+      PGL_RETENTION_WEEKLY: ${PGL_RETENTION_WEEKLY:-4}
+      PGL_RETENTION_MONTHLY: ${PGL_RETENTION_MONTHLY:-6}
+      # Pinged after every run; empty means no heartbeat.
+      PGL_HEARTBEAT_URL: ${PGL_HEARTBEAT_URL:-}
+      # age public keys; empty means backups are not encrypted. The backup
+      # container needs no identity.
+      PGL_ENCRYPTION_RECIPIENTS: ${PGL_ENCRYPTION_RECIPIENTS:-}
+      PGL_S3_BUCKET: ${PGL_S3_BUCKET:-}
+      PGL_S3_PREFIX: ${PGL_S3_PREFIX:-}
+      PGL_S3_REGION: ${PGL_S3_REGION:-}
+      PGL_S3_ENDPOINT: ${PGL_S3_ENDPOINT:-}
+      PGL_S3_FORCE_PATH_STYLE: ${PGL_S3_FORCE_PATH_STYLE:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+
+volumes:
+  pgdata:

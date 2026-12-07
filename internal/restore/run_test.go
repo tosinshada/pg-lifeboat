@@ -34,8 +34,14 @@ var layout = storage.Layout{Prefix: "pg", Server: "prod"}
 // putObject stores content as a compressed object and returns its digest.
 func putObject(t *testing.T, st *storagetest.Memory, key string, content []byte) Expected {
 	t.Helper()
+	return putObjectWith(t, st, key, content, stream.Identity{})
+}
+
+// putObjectWith stores content through stage and returns its digest.
+func putObjectWith(t *testing.T, st *storagetest.Memory, key string, content []byte, stage stream.Stage) Expected {
+	t.Helper()
 	var buf bytes.Buffer
-	w, err := stream.NewWriter(&buf, 3, stream.Identity{})
+	w, err := stream.NewWriter(&buf, 3, stage)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,16 +63,24 @@ func dumpContent(name string) []byte {
 // dump content) and a roles file.
 func storeSet(t *testing.T, st *storagetest.Memory, id string, names ...string) *manifest.Manifest {
 	t.Helper()
+	return storeSetWith(t, st, id, stream.Identity{}, manifest.Encryption{}, names...)
+}
+
+// storeSetWith is storeSet with every object written through stage and enc
+// recorded in the manifest.
+func storeSetWith(t *testing.T, st *storagetest.Memory, id string, stage stream.Stage, enc manifest.Encryption, names ...string) *manifest.Manifest {
+	t.Helper()
 	yes := true
 	m := &manifest.Manifest{
 		FormatVersion: 1, SetID: id, Status: manifest.StatusComplete,
-		Server: manifest.Server{Name: "prod", Version: "17.12", VersionNum: 170012},
+		Server:     manifest.Server{Name: "prod", Version: "17.12", VersionNum: 170012},
+		Encryption: enc,
 	}
-	g := putObject(t, st, layout.Key(id, storage.GlobalsName), []byte(testRolesFile))
+	g := putObjectWith(t, st, layout.Key(id, storage.GlobalsName), []byte(testRolesFile), stage)
 	m.Globals = manifest.Globals{Status: manifest.EntryOK, Key: storage.GlobalsName, Bytes: g.Bytes, SHA256: g.SHA256, RolePasswords: &yes}
 	for _, n := range names {
 		key := storage.DatabaseKey(n)
-		d := putObject(t, st, layout.Key(id, key), dumpContent(n))
+		d := putObjectWith(t, st, layout.Key(id, key), dumpContent(n), stage)
 		m.Databases = append(m.Databases, manifest.Database{
 			Name: n, Status: manifest.EntryOK, Key: key, Bytes: d.Bytes, SHA256: d.SHA256,
 			Owner: "o", Encoding: "UTF8", Collate: "C", CType: "C", LocaleProvider: "libc",

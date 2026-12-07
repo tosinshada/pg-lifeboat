@@ -37,6 +37,10 @@ type harness struct {
 	target   restore.Connector
 	// tools overrides runTool when set.
 	tools func(ctx context.Context, c pgtool.Command) error
+	// onDump is called as pg_dump starts for a database.
+	onDump func(db string)
+	// clock replaces the fixed time when set.
+	clock *fakeClock
 }
 
 func newHarness(t *testing.T, dbs ...string) *harness {
@@ -80,6 +84,9 @@ func (h *harness) runTool(ctx context.Context, c pgtool.Command) error {
 			db, _, _ = strings.Cut(rest, "'")
 		}
 	}
+	if h.onDump != nil {
+		h.onDump(db)
+	}
 	_, _ = c.Stdout.Write(bytes.Repeat([]byte("data "+db), 100))
 	if db == h.blockDB {
 		h.onBlock()
@@ -95,6 +102,11 @@ func (h *harness) runTool(ctx context.Context, c pgtool.Command) error {
 func (h *harness) run(ctx context.Context, args ...string) result {
 	h.t.Helper()
 	var stdout, stderr bytes.Buffer
+	now := func() time.Time { return time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC) }
+	var after func(time.Duration) <-chan time.Time
+	if h.clock != nil {
+		now, after = h.clock.Now, h.clock.After
+	}
 	code := Run(ctx, Options{
 		Args:       args,
 		Env:        func(k string) (string, bool) { v, ok := h.vars[k]; return v, ok },
@@ -109,7 +121,8 @@ func (h *harness) run(ctx context.Context, args ...string) result {
 		},
 		RunTool: h.runTool,
 		Target:  h.target,
-		Now:     func() time.Time { return time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC) },
+		Now:     now,
+		After:   after,
 	})
 	return result{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
@@ -257,9 +270,9 @@ func TestListSets(t *testing.T) {
 		t.Fatalf("exit %d, stderr %s", r.code, r.stderr)
 	}
 	want := "Backup sets for server prod-main in s3://memory/pg/prod-main/:\n" +
-		"  SET                 STATUS    DATABASES  SIZE     SERVER VERSION\n" +
-		"  2026-12-07T020000Z  partial   1/2        2.1 KiB  17.12\n" +
-		"  2026-12-06T020000Z  complete  2/2        3.1 KiB  17.12\n"
+		"  SET                 STATUS    DATABASES  SIZE     SERVER VERSION  ENCRYPTION\n" +
+		"  2026-12-07T020000Z  partial   1/2        2.1 KiB  17.12           none\n" +
+		"  2026-12-06T020000Z  complete  2/2        3.1 KiB  17.12           none\n"
 	if r.stdout != want {
 		t.Errorf("stdout:\n%s\nwant:\n%s", r.stdout, want)
 	}

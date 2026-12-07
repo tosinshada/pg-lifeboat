@@ -11,6 +11,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/tosinshada/pg-lifeboat/internal/config"
+	"github.com/tosinshada/pg-lifeboat/internal/crypt"
+	"github.com/tosinshada/pg-lifeboat/internal/manifest"
 	"github.com/tosinshada/pg-lifeboat/internal/storage"
 )
 
@@ -58,15 +60,16 @@ func runList(ctx context.Context, st *state, stdout io.Writer, setID string) err
 	var b strings.Builder
 	_, _ = fmt.Fprintf(&b, "Backup sets for server %s in %s:\n", cfg.ServerName, where)
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "  SET\tSTATUS\tDATABASES\tSIZE\tSERVER VERSION")
+	_, _ = fmt.Fprintln(tw, "  SET\tSTATUS\tDATABASES\tSIZE\tSERVER VERSION\tENCRYPTION")
 	for _, s := range sets {
-		dbs, size, version := "-", "-", "-"
+		dbs, size, version, enc := "-", "-", "-", "-"
 		if m := s.Manifest; m != nil {
 			dbs = fmt.Sprintf("%d/%d", m.StoredCount(), len(m.Databases))
 			size = formatBytes(m.TotalBytes())
 			version = m.Server.Version
+			enc = m.Encryption.Describe()
 		}
-		_, _ = fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\n", s.ID, s.Status, dbs, size, version)
+		_, _ = fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Status, dbs, size, version, enc)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -111,6 +114,7 @@ func listSet(ctx context.Context, stdout io.Writer, store storage.Store, layout 
 	_, _ = fmt.Fprintf(tw, "Finished:\t%s\n", m.FinishedAt.UTC().Format(time.RFC3339))
 	_, _ = fmt.Fprintf(tw, "Written by:\tpg-lifeboat %s with pg_dump %s\n", m.Tool.Version, m.Tool.PgDumpVersion)
 	_, _ = fmt.Fprintf(tw, "Roles file:\t%s\n", globalsState(m.Globals))
+	_, _ = fmt.Fprintf(tw, "Encryption:\t%s\n", encryptionState(m.Encryption))
 	if err := tw.Flush(); err != nil {
 		return err
 	}
@@ -132,4 +136,15 @@ func containsString(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// encryptionState describes a set's encryption for list --set.
+func encryptionState(e manifest.Encryption) string {
+	switch {
+	case e.IsNone():
+		return "none"
+	case !e.Known():
+		return "unknown; written by a newer or different pg-lifeboat"
+	}
+	return "age, to " + crypt.ShortRecipients(e.Recipients)
 }

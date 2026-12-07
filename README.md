@@ -5,10 +5,10 @@ as one container per server, ships the PostgreSQL client tools for every
 supported major version (14 to 19), and is configured entirely through `PGL_*`
 environment variables.
 
-> **Status: pre-release.** One-shot `backup`, `list` and `restore` work
-> against Amazon S3 and S3-compatible storage. Scheduling, retention,
-> heartbeat and encryption are not implemented yet; run `backup` from an
-> external scheduler for now. See
+> **Status: pre-release.** Backup, scheduling, retention, heartbeat,
+> encryption, `list` and `restore` work against Amazon S3 and S3-compatible
+> storage. No version has been released yet; build the image yourself until
+> the first release (see [Releases](#releases)). See
 > [`docs/exploratory-design.md`](docs/exploratory-design.md) for the design.
 
 ## Commands
@@ -16,9 +16,11 @@ environment variables.
 | Command | What it does |
 | --- | --- |
 | `version` | Prints the version. Reads no configuration. |
-| `check` | Validates configuration, connects to the server and reports the server version, the client tools selected for it, whether role passwords can be captured, the databases a backup would cover and, when a bucket is configured, the backup sets stored for the server. Makes no changes. |
-| `backup` | Runs one backup: the roles file and each selected database, streamed through zstd into the bucket, then the set's manifest. Exits when done. |
-| `list` | Lists the server's backup sets, newest first. `--set <set-id>` shows one set's databases. Connects to no database server. |
+| `check` | Validates configuration, connects to the server and reports the server version, the client tools selected for it, whether role passwords can be captured, the databases a backup would cover, the backup sets stored for the server when a bucket is configured, and the backup settings (schedule and next run, retention, heartbeat host, encryption recipients). Makes no changes and sends no heartbeat. |
+| `backup` | Runs one backup: the roles file and each selected database, streamed through zstd (and age, when encryption is on) into the bucket, then the set's manifest; then retention and the heartbeat, when configured. Exits when done. |
+| `schedule` | Runs a backup at every time matching `PGL_SCHEDULE` until stopped. The image's default command. See [Scheduling](#scheduling). |
+| `prune` | Applies the retention rules without taking a backup. `--dry-run` reports what would be deleted and deletes nothing. See [Retention](#retention). |
+| `list` | Lists the server's backup sets, newest first, with whether each is encrypted. `--set <set-id>` shows one set's databases and recipients. Connects to no database server and needs no identity. |
 | `restore` | Restores databases from a backup set onto the configured server or another one. |
 
 `restore` flags:
@@ -69,6 +71,16 @@ Exit codes:
 | `PGL_S3_FORCE_PATH_STYLE` | `false` | Put the bucket name in the path instead of the host name (most S3-compatible services need `true`) |
 | `PGL_COMPRESSION_LEVEL` | `3` | zstd compression level, 1 to 19 |
 | `PGL_RESTORE_TARGET_URL` | none | Connection string of the server to restore onto |
+| `PGL_SCHEDULE` | none | Five-field cron expression for `schedule`, e.g. `0 2 * * *` |
+| `TZ` | UTC | Time zone the schedule is evaluated in, e.g. `Europe/Berlin` |
+| `PGL_RETENTION_COUNT` | none | Keep the N newest complete sets |
+| `PGL_RETENTION_DAYS` | none | Keep every set younger than N days |
+| `PGL_RETENTION_DAILY` | none | Keep the newest complete set of each of the last N days that have one |
+| `PGL_RETENTION_WEEKLY` | none | The same per ISO week |
+| `PGL_RETENTION_MONTHLY` | none | The same per calendar month |
+| `PGL_HEARTBEAT_URL` | none | URL pinged after every backup run; `<url>/fail` on failure |
+| `PGL_ENCRYPTION_RECIPIENTS` | none | Comma-separated age post-quantum public keys (`age1pq1…`); backups are encrypted to all of them |
+| `PGL_ENCRYPTION_IDENTITY` | none | age post-quantum identities (`AGE-SECRET-KEY-PQ-1…`) used by `restore` to decrypt |
 
 Which settings a command needs:
 
@@ -76,16 +88,20 @@ Which settings a command needs:
 | --- | --- | --- | --- |
 | `check` | required | optional | required |
 | `backup` | required | required | required |
+| `schedule` | required | required | required |
+| `prune` | not needed | required | required |
 | `list` | not needed | required | required |
 | `restore` with a target | not needed | required | required |
 | `restore` without a target | required | required | required |
 
 Without a source connection the server identifier cannot be derived, so set
-`PGL_SERVER_NAME`.
+`PGL_SERVER_NAME`. `schedule` also needs `PGL_SCHEDULE`, and `prune` needs at
+least one `PGL_RETENTION_*` rule.
 
-- `PGL_DATABASE_URL_FILE` and `PGL_RESTORE_TARGET_URL_FILE` may name a file
-  holding the connection string instead (one trailing newline is removed).
-  Setting both forms of one variable is an error.
+- `PGL_DATABASE_URL_FILE`, `PGL_RESTORE_TARGET_URL_FILE`,
+  `PGL_HEARTBEAT_URL_FILE` and `PGL_ENCRYPTION_IDENTITY_FILE` may name a file
+  holding the value instead (one trailing newline is removed). Setting both
+  forms of one variable is an error.
 - When `PGL_DATABASE_URL` is unset, the standard `PGHOST`, `PGPORT`, `PGUSER`,
   `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE` (and related) variables are used.
 - The connection string is also handed to `pg_dump`, `pg_restore` and `psql`
@@ -97,8 +113,9 @@ Without a source connection the server identifier cannot be derived, so set
 - With `PGL_DATABASES=all`, templates, databases that refuse connections and
   the managed-service databases `rdsadmin`, `cloudsqladmin`,
   `azure_maintenance` and `azure_sys` are skipped.
-- Passwords and storage credentials never appear in logs, reports, error
-  messages or the manifest.
+- Passwords, storage credentials, age identities and the heartbeat URL's
+  path and query never appear in logs, reports, error messages or the
+  manifest.
 - `PGL_COMPRESSION_LEVEL` follows zstd's numbering, but the encoder has four
   speed tiers: 1 and 2 run the fastest tier, 3 to 5 the default tier, 6 to 9
   a better-compression tier and 10 to 19 the best-compression tier. Levels
@@ -114,10 +131,13 @@ with `AWS_ROLE_ARN`); and container or instance roles. There are no
 `PGL_`-prefixed credential variables. When no source yields credentials, any
 command that uses storage fails saying so.
 
-`backup` needs only permission to write objects (`s3:PutObject` and
-`s3:AbortMultipartUpload`); it never lists, reads or deletes. `list`,
-`restore` and the storage section of `check` need `s3:ListBucket` and
-`s3:GetObject`.
+Without retention, `backup` and `schedule` need only permission to write
+objects (`s3:PutObject` and `s3:AbortMultipartUpload`); they never list, read
+or delete. With a retention rule they also need `s3:ListBucket`,
+`s3:GetObject` and `s3:DeleteObject`, as `prune` does. `list`, `restore` and
+the storage section of `check` need `s3:ListBucket` and `s3:GetObject`.
+Write-only credentials for the backup container, with retention run by
+`prune` elsewhere, limit what a compromised backup host can delete.
 
 ### Storage layout and lifecycle
 
@@ -148,8 +168,8 @@ two, for example on Amazon S3:
 }
 ```
 
-Removing old and incomplete sets is left to the bucket's own lifecycle rules
-until retention is implemented.
+Old and incomplete sets are removed by [retention](#retention), when a rule
+is configured.
 
 ### Limits
 
@@ -163,6 +183,154 @@ until retention is implemented.
   1 GiB.
 - Nothing is written to local disk: the image runs with a read-only root
   filesystem and no volumes.
+
+## Scheduling
+
+`schedule` is the image's default command. It loads its configuration once,
+logs the schedule, the time zone and the next run, then runs a backup (with
+retention and the heartbeat) at every time matching `PGL_SCHEDULE`:
+
+```sh
+docker run -d --read-only --restart unless-stopped \
+  --mount type=bind,source="$PWD/database_url",target=/run/secrets/database_url,readonly \
+  -e PGL_DATABASE_URL_FILE=/run/secrets/database_url \
+  -e PGL_S3_BUCKET=my-backups \
+  -e PGL_SCHEDULE='0 2 * * *' -e TZ=Europe/Berlin \
+  ghcr.io/tosinshada/pg-lifeboat:latest
+```
+
+- `PGL_SCHEDULE` is a standard five-field cron expression (minute, hour, day
+  of month, month, day of week) with ranges, lists, steps, three-letter month
+  and day names, and the descriptors `@hourly`, `@daily`, `@weekly`,
+  `@monthly` and `@yearly`. When both day fields are restricted, a day
+  matches if either does (`0 3 1 * sun` runs on the 1st and on Sundays).
+- The schedule is evaluated in `TZ` (UTC when unset). A time skipped by a
+  daylight-saving change does not run that day; a time that occurs twice
+  runs once. Set identifiers stay in UTC.
+- Runs never overlap. A time that passes while a run is still going is
+  skipped, with one warning when the run ends.
+- A failed or partial run is logged and reported to the heartbeat; the
+  scheduler carries on with the next time.
+- Each run ends with one `scheduled run finished` log line giving the set,
+  status, databases stored, duration, retention result and next run.
+  Nothing is written to standard output.
+- A stop signal while idle exits 0. A stop signal during a run stops the run
+  as an interrupted backup (no manifest), sends the failure heartbeat, and
+  exits 1.
+
+## Retention
+
+Retention runs after each successful backup (when the manifest was written)
+and with `prune`. With no `PGL_RETENTION_*` rule set, nothing is ever
+deleted. A set is kept when any rule keeps it:
+
+| Rule | Keeps |
+| --- | --- |
+| `PGL_RETENTION_COUNT=N` | The N newest complete sets |
+| `PGL_RETENTION_DAYS=N` | Every set less than N × 24 hours old, whatever its status |
+| `PGL_RETENTION_DAILY=N` | The newest complete set of each of the N most recent UTC days that have one |
+| `PGL_RETENTION_WEEKLY=N` | The newest complete set of each of the N most recent ISO weeks that have one |
+| `PGL_RETENTION_MONTHLY=N` | The newest complete set of each of the N most recent months that have one |
+
+Whatever the rules say, retention never deletes the newest complete set,
+anything newer than it (or anything at all when no complete set exists), an
+incomplete set less than 24 hours old, or a set whose manifest it cannot
+read (which it names in a warning). A set's manifest is deleted first, so a
+set that fails halfway through deletion lists as `incomplete` and is retried
+next time.
+
+A retention failure after a complete backup makes the run exit 1 and report
+a failure to the heartbeat; the set itself stays stored.
+
+Try new rules with a dry run first:
+
+```sh
+docker run --rm -e PGL_SERVER_NAME=prod-main -e PGL_S3_BUCKET=my-backups \
+  -e PGL_RETENTION_DAILY=7 -e PGL_RETENTION_WEEKLY=4 -e PGL_RETENTION_MONTHLY=6 \
+  ghcr.io/tosinshada/pg-lifeboat:latest prune --dry-run
+```
+
+The report lists every set with its status, whether it is kept or deleted,
+and the rules or safeguards that keep it.
+
+## Heartbeat
+
+Set `PGL_HEARTBEAT_URL` to a dead-man's-switch URL, such as a
+[healthchecks.io](https://healthchecks.io) check. After every `backup` run
+and every scheduled run, pg-lifeboat sends a `GET` to the URL when the set
+is `complete` and retention (if configured) succeeded, and to `<url>/fail`
+otherwise: a partial or failed set, a run that could not start, a retention
+failure or an interrupted run. The query string is kept on both.
+
+Each attempt times out after 10 seconds; network errors, 429 and 5xx
+responses are retried up to 3 attempts. A heartbeat that cannot be delivered
+is logged as a warning and never changes the exit code. A configuration
+error sends nothing, and `check` never pings. Only the URL's scheme and host
+are ever logged, since the path usually holds a token.
+
+## Encryption
+
+Set `PGL_ENCRYPTION_RECIPIENTS` to one or more [age](https://age-encryption.org)
+post-quantum public keys to encrypt every stored object (dumps and the roles file) after
+compression. The manifest stays readable, so `list`, `check`, `prune` and
+retention work without any key, and it records the recipients each set was
+encrypted to.
+
+Generate a key pair with `age-keygen` from age 1.3 or later, which makes
+post-quantum hybrid (ML-KEM-768 + X25519) keys by default:
+
+```sh
+age-keygen -o backup-identity.txt     # prints the public key, age1pq1...
+age-keygen -y backup-identity.txt     # prints it again later
+```
+
+The public key is about 1,950 characters long; `list` and error messages
+show it shortened, and the manifest records it in full.
+
+- **Keep the identity away from the backup host.** The backup container
+  needs only the public keys; pg-lifeboat warns when it is given an
+  identity. A compromised backup host then cannot read old backups.
+- **Use two recipients**, for example one for day-to-day restores and one
+  held offline. A set can be decrypted with any one of its recipients'
+  identities; if every identity is lost, the backups are unreadable, and
+  pg-lifeboat cannot help.
+- `restore` reads identities from `PGL_ENCRYPTION_IDENTITY` or, better,
+  `PGL_ENCRYPTION_IDENTITY_FILE` (an `age-keygen` file; several identities
+  may be listed). Before changing anything it checks that one of them
+  belongs to a recipient of the set, and refuses otherwise, naming the
+  recipients.
+- Every object is authenticated as it is decrypted. A tampered object fails
+  its database as untrusted, like a checksum mismatch.
+- Only post-quantum keys are accepted. Classic X25519 keys (`age1…` without
+  `pq`, from `age-keygen -pq=false` or age before 1.3), SSH keys and plugins
+  are rejected, so no backup is protected only by keys a future quantum
+  computer could break. Enabling or disabling encryption affects new sets
+  only.
+- To decrypt an object by hand, use the `age` command from age 1.3 or later:
+  `age -d -i backup-identity.txt app.dump.zst | zstd -d > app.dump`
+  (object names keep their `.zst` suffix when encrypted).
+
+## Docker Compose example
+
+[`examples/compose`](examples/compose) runs a PostgreSQL server and
+pg-lifeboat side by side: `schedule` on a read-only root filesystem, daily,
+weekly and monthly retention, and optional heartbeat and encryption. Every
+setting comes from one `.env` file; pg-lifeboat connects with the standard
+`PGHOST`, `PGUSER` and `PGPASSWORD` variables.
+
+```sh
+cd examples/compose
+cp pg-lifeboat.env.example .env        # then fill it in
+docker compose up -d
+docker compose logs -f pg-lifeboat
+```
+
+Environment values show in `docker inspect` and `docker compose config`
+output. To keep the password and keys out of them, or under Docker Swarm or a
+secret manager, mount them as files and use the `_FILE` variables instead, for
+example `PGL_DATABASE_URL_FILE` with a Compose `secrets:` entry. A file
+secret in a `read_only` service must come from a file on the host, not from
+an environment variable.
 
 ## Database privileges
 
@@ -392,6 +560,19 @@ Lint:
 golangci-lint run
 ```
 
+## Releases
+
+Pushing a tag `vX.Y.Z` (or `vX.Y.Z-rc.N` for a pre-release) runs the whole CI
+suite on the tagged commit and, only if it passes, publishes
+`ghcr.io/tosinshada/pg-lifeboat` for `linux/amd64` and `linux/arm64` with a
+provenance attestation and an SBOM, and creates the GitHub release with the
+image digest. A stable release is tagged `X.Y.Z`, `X.Y`, `X` and `latest`; a
+pre-release only `X.Y.Z-rc.N`.
+
+```sh
+docker pull ghcr.io/tosinshada/pg-lifeboat:0.1
+```
+
 ## Container image
 
 Build the image and run its smoke test (the smoke test starts a `postgres`
@@ -417,8 +598,10 @@ docker run --rm \
   pg-lifeboat:dev check
 ```
 
-The image is based on `debian:trixie-slim`, runs as UID 10001, needs no
-writable root filesystem, and contains `pg_dump`, `pg_dumpall`, `pg_restore`
+With no command, the image runs `schedule`, which needs `PGL_SCHEDULE`. The
+image is based on `debian:trixie-slim`, runs as UID 10001, needs no
+writable root filesystem, carries the time zone database in the binary, and
+contains `pg_dump`, `pg_dumpall`, `pg_restore`
 and `psql` for PostgreSQL 14 through 19 under `/usr/lib/postgresql/<major>/bin`.
 
 Measured size of the `linux/amd64` image on 2026-12-07: **268 MB** unpacked

@@ -29,6 +29,8 @@ func TestFindSets(t *testing.T) {
 	m.SetObject(l.Key("2026-12-04T020000Z", storage.ManifestName), []byte("{not json"))
 	m.SetObject(l.Key("2026-12-03T020000Z", storage.ManifestName), []byte(`{"format_version": 2}`))
 	putManifest(t, m, l, "2026-12-02T020000Z", manifest.StatusFailed)
+	// A folder left behind by deleted objects is not a set.
+	m.AddFolder(l.SetPath("2026-12-01T020000Z"))
 	// Another server in the same bucket and prefix.
 	putManifest(t, m, storage.Layout{Prefix: "pg", Server: "b"}, "2026-12-08T020000Z", manifest.StatusComplete)
 

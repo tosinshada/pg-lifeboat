@@ -212,3 +212,55 @@ func TestBucketMissing(t *testing.T) {
 		t.Error("error contains the secret key")
 	}
 }
+
+// TestListAndDelete removes a set the way retention does: manifest first,
+// then the rest, through the batch call.
+func TestListAndDelete(t *testing.T) {
+	srv := tests3.Start(t, bucket, nil)
+	admin := open(t, srv, tests3.AdminKey, tests3.AdminSecret)
+	ctx := context.Background()
+	l := storage.Layout{Prefix: "pg", Server: "d"}
+	old, keep := "2026-12-01T020000Z", "2026-12-07T020000Z"
+	for _, set := range []string{old, keep} {
+		for _, name := range []string{storage.ManifestName, storage.GlobalsName, storage.DatabaseKey("app"), storage.DatabaseKey("b i/g")} {
+			if err := admin.Put(ctx, l.Key(set, name), []byte(name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	keys, err := admin.ListKeys(ctx, l.SetPath(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 4 {
+		t.Fatalf("listed %v, want 4 keys", keys)
+	}
+	if err := admin.Delete(ctx, []string{l.Key(old, storage.ManifestName)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, keys); err != nil {
+		t.Fatalf("deleting the rest (including the already-deleted manifest): %v", err)
+	}
+	if left := srv.Keys(t, l.SetPath(old)); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	if left := srv.Keys(t, l.SetPath(keep)); len(left) != 4 {
+		t.Errorf("other set: %v, want 4 keys", left)
+	}
+
+	t.Run("write-only credentials", func(t *testing.T) {
+		writer := open(t, srv, tests3.WriterKey, tests3.WriterSecret)
+		_, err := writer.ListKeys(ctx, l.ServerPath())
+		if err == nil || !strings.Contains(err.Error(), "listing") || !strings.Contains(err.Error(), "access denied") {
+			t.Errorf("list error = %v, want access denied naming the operation", err)
+		}
+		err = writer.Delete(ctx, []string{l.Key(keep, storage.ManifestName)})
+		if err == nil || !strings.Contains(err.Error(), "deleting") {
+			t.Errorf("delete error = %v, want an error naming the operation", err)
+		}
+		if left := srv.Keys(t, l.SetPath(keep)); len(left) != 4 {
+			t.Errorf("write-only credentials deleted something: %v", left)
+		}
+	})
+}

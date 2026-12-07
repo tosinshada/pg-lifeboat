@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -82,9 +83,14 @@ type Options struct {
 	RunTool func(ctx context.Context, c pgtool.Command) error
 	// Now returns the current time; nil uses time.Now.
 	Now func() time.Time
+	// After waits for the duration to pass; nil uses time.After. The
+	// scheduler sleeps through it.
+	After func(d time.Duration) <-chan time.Time
 	// Target connects to the restore target; nil uses the real
 	// implementation.
 	Target restore.Connector
+	// HTTPClient sends heartbeats; nil uses http.DefaultClient.
+	HTTPClient *http.Client
 }
 
 // state is shared between the commands of one run.
@@ -126,6 +132,9 @@ func Run(ctx context.Context, opts Options) int {
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.After == nil {
+		opts.After = time.After
 	}
 	if opts.Target == nil {
 		opts.Target = restore.ServerConnector{}
@@ -190,7 +199,8 @@ func newRootCommand(st *state) *cobra.Command {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return usageError(cmd, err)
 	})
-	root.AddCommand(newVersionCommand(), newCheckCommand(st), newBackupCommand(st), newListCommand(st), newRestoreCommand(st))
+	root.AddCommand(newVersionCommand(), newCheckCommand(st), newBackupCommand(st), newScheduleCommand(st), newPruneCommand(st),
+		newListCommand(st), newRestoreCommand(st))
 	return root
 }
 

@@ -25,6 +25,12 @@ type Store interface {
 	// ListPrefixes returns the names of the "directories" directly below
 	// prefix (which ends in '/'), without the prefix or trailing '/'.
 	ListPrefixes(ctx context.Context, prefix string) ([]string, error)
+	// ListKeys returns every object key under prefix, sorted.
+	ListKeys(ctx context.Context, prefix string) ([]string, error)
+	// Delete removes the keys. Keys that do not exist are not an error. When
+	// some keys cannot be removed it returns a *DeleteError naming them,
+	// after trying every key.
+	Delete(ctx context.Context, keys []string) error
 }
 
 // Upload is an object being written. Callers write the data, then call

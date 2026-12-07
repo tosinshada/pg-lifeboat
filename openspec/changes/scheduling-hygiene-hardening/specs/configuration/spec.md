@@ -136,8 +136,8 @@ The system SHALL validate these settings before contacting anything, and report 
 - when `PGL_SCHEDULE` is set, `TZ`, if set and not empty, MUST name a known time zone;
 - each `PGL_RETENTION_*` value MUST be an integer from 1 to 100000;
 - `PGL_HEARTBEAT_URL` MUST be an `http` or `https` URL with a host;
-- every entry of `PGL_ENCRYPTION_RECIPIENTS` MUST be a valid age X25519 recipient, and duplicates SHALL be removed;
-- `PGL_ENCRYPTION_IDENTITY` MUST contain at least one identity, and every line that is not blank or a comment MUST be a valid age X25519 identity.
+- every entry of `PGL_ENCRYPTION_RECIPIENTS` MUST be a valid age post-quantum hybrid recipient (`age1pq1…`), and duplicates SHALL be removed; a classic X25519 recipient SHALL be rejected with an error saying that only post-quantum recipients are accepted;
+- `PGL_ENCRYPTION_IDENTITY` MUST contain at least one identity, and every line that is not blank or a comment MUST be a valid age post-quantum hybrid identity (`AGE-SECRET-KEY-PQ-1…`); a classic X25519 identity SHALL be rejected the same way, without repeating any part of the value.
 
 #### Scenario: Retention value not a number
 - **WHEN** `PGL_RETENTION_DAILY` is `seven`
@@ -152,8 +152,8 @@ The system SHALL validate these settings before contacting anything, and report 
 - **THEN** configuration fails with an error naming `TZ`
 
 #### Scenario: Invalid recipient
-- **WHEN** `PGL_ENCRYPTION_RECIPIENTS` is `age1valid…,ssh-ed25519 AAAA…`
-- **THEN** configuration fails with an error naming `PGL_ENCRYPTION_RECIPIENTS` and the second entry as not a native age recipient
+- **WHEN** `PGL_ENCRYPTION_RECIPIENTS` is `age1pq1valid…,ssh-ed25519 AAAA…`
+- **THEN** configuration fails with an error naming `PGL_ENCRYPTION_RECIPIENTS` and the second entry as not an age post-quantum recipient
 
 #### Scenario: Heartbeat URL without a scheme
 - **WHEN** `PGL_HEARTBEAT_URL` is `hc-ping.com/abc`

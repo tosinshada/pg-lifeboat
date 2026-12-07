@@ -19,6 +19,8 @@ import (
 type Memory struct {
 	mu      sync.Mutex
 	objects map[string][]byte
+	// folders are empty folders, listed as prefixes like SeaweedFS's.
+	folders map[string]bool
 	calls   []string
 	pending int
 
@@ -27,15 +29,26 @@ type Memory struct {
 	FailPut      func(key string) error
 	FailComplete func(key string) error
 	FailGet      func(key string) error
-	// FailList makes ListPrefixes fail.
+	// FailList makes ListPrefixes and ListKeys fail.
 	FailList error
+	// FailDelete, when set, returns an error for a key to keep it.
+	FailDelete func(key string) error
 	// OnWrite is called before each write to an upload.
 	OnWrite func(ctx context.Context, key string) error
 }
 
 // NewMemory returns an empty store.
 func NewMemory() *Memory {
-	return &Memory{objects: map[string][]byte{}}
+	return &Memory{objects: map[string][]byte{}, folders: map[string]bool{}}
+}
+
+// AddFolder makes ListPrefixes report path, a folder ending in "/", even
+// with no object in it, as some S3-compatible servers do once every object
+// in a folder is deleted.
+func (m *Memory) AddFolder(path string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.folders[path] = true
 }
 
 func (m *Memory) record(format string, args ...any) {
@@ -130,7 +143,14 @@ func (m *Memory) ListPrefixes(_ context.Context, prefix string) ([]string, error
 	}
 	seen := map[string]bool{}
 	var out []string
+	keys := make([]string, 0, len(m.objects)+len(m.folders))
 	for k := range m.objects {
+		keys = append(keys, k)
+	}
+	for f := range m.folders {
+		keys = append(keys, f)
+	}
+	for _, k := range keys {
 		rest, ok := strings.CutPrefix(k, prefix)
 		if !ok {
 			continue
@@ -143,6 +163,48 @@ func (m *Memory) ListPrefixes(_ context.Context, prefix string) ([]string, error
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// ListKeys implements storage.Store.
+func (m *Memory) ListKeys(_ context.Context, prefix string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.record("listkeys %s", prefix)
+	if m.FailList != nil {
+		return nil, m.FailList
+	}
+	var out []string
+	for k := range m.objects {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// Delete implements storage.Store.
+func (m *Memory) Delete(ctx context.Context, keys []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var failed []storage.KeyError
+	for _, k := range keys {
+		m.record("delete %s", k)
+		if m.FailDelete != nil {
+			if err := m.FailDelete(k); err != nil {
+				failed = append(failed, storage.KeyError{Key: k, Reason: err.Error()})
+				continue
+			}
+		}
+		delete(m.objects, k)
+	}
+	if len(failed) > 0 {
+		return &storage.DeleteError{Bucket: "memory", Failed: failed}
+	}
+	return nil
 }
 
 // Create implements storage.Store.

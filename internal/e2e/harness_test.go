@@ -222,6 +222,8 @@ type runOpts struct {
 	Stdin []byte
 	// Entrypoint replaces the image's.
 	Entrypoint string
+	// Files are host files mounted read-only, keyed by container path.
+	Files map[string]string
 }
 
 // dockerArgs builds `docker run` arguments: a read-only root filesystem and
@@ -236,6 +238,9 @@ func (e *env) dockerArgs(vars map[string]string, o runOpts, args []string) []str
 	}
 	if o.Entrypoint != "" {
 		da = append(da, "--entrypoint", o.Entrypoint)
+	}
+	for ctrPath, hostPath := range o.Files {
+		da = append(da, "--mount", "type=bind,source="+hostPath+",target="+ctrPath+",readonly")
 	}
 	keys := make([]string, 0, len(vars))
 	for k := range vars {

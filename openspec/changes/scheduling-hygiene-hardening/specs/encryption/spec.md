@@ -7,7 +7,7 @@ Encrypts stored backups with age public keys, so that the bucket and the backup 
 ## ADDED Requirements
 
 ### Requirement: Backups are encrypted when recipients are configured
-When `PGL_ENCRYPTION_RECIPIENTS` is set, every object a backup stores except the manifest (the roles file and every dump) SHALL be encrypted in the age format to every recipient listed. Recipients SHALL be native age X25519 public keys (`age1…`), separated by commas. Encryption SHALL be applied after compression, and the size and SHA-256 recorded in the manifest SHALL be those of the stored, encrypted bytes. When `PGL_ENCRYPTION_RECIPIENTS` is not set, objects SHALL be stored unencrypted. A backup SHALL need no private key.
+When `PGL_ENCRYPTION_RECIPIENTS` is set, every object a backup stores except the manifest (the roles file and every dump) SHALL be encrypted in the age format to every recipient listed. Recipients SHALL be age post-quantum hybrid (ML-KEM-768 + X25519) public keys (`age1pq1…`), as `age-keygen` generates by default, separated by commas. Classic X25519 recipients (`age1…` without `pq`) SHALL be rejected, so that no set is protected only by keys that a quantum computer could break. Encryption SHALL be applied after compression, and the size and SHA-256 recorded in the manifest SHALL be those of the stored, encrypted bytes. When `PGL_ENCRYPTION_RECIPIENTS` is not set, objects SHALL be stored unencrypted. A backup SHALL need no private key.
 
 #### Scenario: Encrypted set
 - **WHEN** a backup runs with `PGL_ENCRYPTION_RECIPIENTS` set to one recipient
@@ -17,6 +17,10 @@ When `PGL_ENCRYPTION_RECIPIENTS` is set, every object a backup stores except the
 - **WHEN** `PGL_ENCRYPTION_RECIPIENTS` lists two recipients
 - **THEN** each stored object can be decrypted with either recipient's identity alone
 
+#### Scenario: Classic recipient rejected
+- **WHEN** `PGL_ENCRYPTION_RECIPIENTS` holds a classic X25519 recipient generated with `age-keygen -pq=false`
+- **THEN** configuration fails before anything is stored, with an error naming `PGL_ENCRYPTION_RECIPIENTS`, stating that only post-quantum recipients (`age1pq1…`) are accepted, and the exit code is 2
+
 #### Scenario: Not configured
 - **WHEN** a backup runs without `PGL_ENCRYPTION_RECIPIENTS`
 - **THEN** the stored objects are plain zstd streams
@@ -25,8 +29,8 @@ When `PGL_ENCRYPTION_RECIPIENTS` is set, every object a backup stores except the
 The manifest SHALL stay unencrypted. For an encrypted set its `encryption` field SHALL be an object with `method` set to `age` and `recipients` listing the recipients the set was encrypted to. For an unencrypted set it SHALL be `null`. Every object in one set SHALL share the set's encryption.
 
 #### Scenario: Encryption recorded
-- **WHEN** a backup runs with recipient `age1abc…`
-- **THEN** the manifest's `encryption` is `{"method": "age", "recipients": ["age1abc…"]}`
+- **WHEN** a backup runs with recipient `age1pq1abc…`
+- **THEN** the manifest's `encryption` is `{"method": "age", "recipients": ["age1pq1abc…"]}`
 
 ### Requirement: Backup containers do not need the identity
 The `backup` and `schedule` commands SHALL NOT use an identity. When `PGL_ENCRYPTION_IDENTITY` or `PGL_ENCRYPTION_IDENTITY_FILE` is set for them, a warning SHALL say that backups need only the recipients and that the identity should not be given to the backup container.
@@ -36,7 +40,7 @@ The `backup` and `schedule` commands SHALL NOT use an identity. When `PGL_ENCRYP
 - **THEN** the backup succeeds and a warning about the identity is logged
 
 ### Requirement: Restore decrypts with a matching identity
-Restore SHALL read identities from `PGL_ENCRYPTION_IDENTITY` or `PGL_ENCRYPTION_IDENTITY_FILE`, in the age identity file format: one or more native X25519 identities (`AGE-SECRET-KEY-1…`), one per line, with blank lines and lines starting with `#` ignored. When the set to restore is encrypted, restore SHALL refuse with nothing changed when no identity is configured, or when none of the configured identities belongs to a recipient recorded in the manifest. The refusal SHALL list the recipients the set was encrypted to. An unencrypted set SHALL restore without an identity, and a configured identity SHALL then be ignored.
+Restore SHALL read identities from `PGL_ENCRYPTION_IDENTITY` or `PGL_ENCRYPTION_IDENTITY_FILE`, in the age identity file format: one or more post-quantum hybrid identities (`AGE-SECRET-KEY-PQ-1…`), one per line, with blank lines and lines starting with `#` ignored. When the set to restore is encrypted, restore SHALL refuse with nothing changed when no identity is configured, or when none of the configured identities belongs to a recipient recorded in the manifest. The refusal SHALL list the recipients the set was encrypted to. An unencrypted set SHALL restore without an identity, and a configured identity SHALL then be ignored.
 
 #### Scenario: Encrypted set restored
 - **WHEN** an encrypted set is restored with `PGL_ENCRYPTION_IDENTITY_FILE` naming a file that holds the matching identity

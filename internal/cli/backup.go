@@ -11,9 +11,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/tosinshada/pg-lifeboat/internal/backup"
-	"github.com/tosinshada/pg-lifeboat/internal/buildinfo"
 	"github.com/tosinshada/pg-lifeboat/internal/config"
 	"github.com/tosinshada/pg-lifeboat/internal/manifest"
+	"github.com/tosinshada/pg-lifeboat/internal/retention"
 )
 
 func newBackupCommand(st *state) *cobra.Command {
@@ -46,35 +46,19 @@ func runBackup(ctx context.Context, st *state, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	store, err := st.opts.OpenStore(ctx, cfg.Storage)
-	if err != nil {
-		return err
+	st.warnIdentity(cfg)
+	out := st.backupOnce(ctx, cfg)
+	if out.Result != nil {
+		if err := writeBackupSummary(stdout, out.Result, out.Retention); err != nil {
+			return fmt.Errorf("writing summary: %w", err)
+		}
 	}
-	res, err := backup.Run(ctx, cfg, backup.Deps{
-		Connect: func(ctx context.Context, conn config.Connection, timeout time.Duration) (backup.Session, error) {
-			return st.opts.Discoverer.Connect(ctx, conn, timeout)
-		},
-		Store:   store,
-		Run:     st.opts.RunTool,
-		Now:     st.opts.Now,
-		Logger:  st.logger,
-		Version: buildinfo.String(),
-	})
-	if err != nil {
-		return err
-	}
-	m := res.Manifest
-	if err := writeBackupSummary(stdout, res); err != nil {
-		return fmt.Errorf("writing summary: %w", err)
-	}
-	switch m.Status {
-	case manifest.StatusComplete:
-		return nil
-	case manifest.StatusPartial:
-		return &PartialError{Err: fmt.Errorf("backup set %s is partial: %s", m.SetID, partialReason(m))}
-	default:
-		return fmt.Errorf("backup set %s failed: no database was stored", m.SetID)
-	}
+	return out.exitError()
+}
+
+// connectSource opens a discovery session on the source server.
+func (st *state) connectSource(ctx context.Context, conn config.Connection, timeout time.Duration) (backup.Session, error) {
+	return st.opts.Discoverer.Connect(ctx, conn, timeout)
 }
 
 func partialReason(m *manifest.Manifest) string {
@@ -95,7 +79,7 @@ func partialReason(m *manifest.Manifest) string {
 }
 
 // writeBackupSummary renders the outcome of a backup.
-func writeBackupSummary(w io.Writer, res *backup.Result) error {
+func writeBackupSummary(w io.Writer, res *backup.Result, ret *retention.Report) error {
 	m := res.Manifest
 	var b strings.Builder
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
@@ -104,6 +88,12 @@ func writeBackupSummary(w io.Writer, res *backup.Result) error {
 	_, _ = fmt.Fprintf(tw, "Server:\t%s (PostgreSQL %s)\n", m.Server.Name, m.Server.Version)
 	_, _ = fmt.Fprintf(tw, "Location:\t%s\n", res.Location)
 	_, _ = fmt.Fprintf(tw, "Roles file:\t%s\n", globalsState(m.Globals))
+	if !m.Encryption.IsNone() {
+		_, _ = fmt.Fprintf(tw, "Encryption:\t%s, %d recipient(s)\n", m.Encryption.Describe(), len(m.Encryption.Recipients))
+	}
+	if ret != nil {
+		_, _ = fmt.Fprintf(tw, "Retention:\t%s\n", retentionState(ret))
+	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
@@ -116,6 +106,15 @@ func writeBackupSummary(w io.Writer, res *backup.Result) error {
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// retentionState summarises a retention pass for the summary.
+func retentionState(r *retention.Report) string {
+	deleted := fmt.Sprintf("%d set(s) deleted", len(r.Deleted))
+	if r.Err != nil {
+		return "failed (" + deleted + "): " + firstLine(r.Err.Error())
+	}
+	return deleted
 }
 
 func writeDatabaseTable(w io.Writer, dbs []manifest.Database) error {

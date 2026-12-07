@@ -7,11 +7,11 @@ import (
 
 // Object names inside a set.
 const (
-	ManifestName    = "manifest.json"
-	GlobalsName     = "globals.sql.zst"
-	DatabasesDir    = "databases/"
-	DumpSuffix      = ".dump.zst"
-	setIDTimeLayout = "2006-01-02T150405Z"
+	ManifestName = "manifest.json"
+	GlobalsName  = "globals.sql.zst"
+	DatabasesDir = "databases/"
+	DumpSuffix   = ".dump.zst"
+	SetIDLayout  = "2006-01-02T150405Z"
 )
 
 // Layout places a server's sets in the bucket:
@@ -44,12 +44,12 @@ func (l Layout) Key(setID, rel string) string {
 // SetID returns the set identifier for a run starting at t: its UTC time to
 // the second.
 func SetID(t time.Time) string {
-	return t.UTC().Format(setIDTimeLayout)
+	return t.UTC().Format(SetIDLayout)
 }
 
 // ValidSetID reports whether s has the form of a set identifier.
 func ValidSetID(s string) bool {
-	_, err := time.Parse(setIDTimeLayout, s)
+	_, err := time.Parse(SetIDLayout, s)
 	return err == nil
 }
 

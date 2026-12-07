@@ -10,8 +10,9 @@
 # Asserts that the image runs the binary, bundles client tools for majors
 # 14-19 including psql (each reporting its own major), runs as a non-root user, carries no
 # PostgreSQL server packages, carries a public CA bundle, and that `check`
-# succeeds against a real server with a read-only root filesystem and selects
-# the matching client tools.
+# succeeds against a real server with a read-only root filesystem, selects
+# the matching client tools and shows the schedule's next run in TZ. With no
+# command the image runs `schedule`, which needs PGL_SCHEDULE.
 set -euo pipefail
 
 # Stop Git Bash on Windows from rewriting container paths such as /usr/lib.
@@ -107,7 +108,19 @@ else
   fail "no CA certificate bundle at /etc/ssl/certs/ca-certificates.crt"
 fi
 
-# 6. `check` against a real server of each requested major, read-only root
+# 6. With no command the image runs `schedule`, which refuses to start
+#    without PGL_SCHEDULE.
+set +e
+out=$(docker run --rm --read-only "$IMAGE" 2>&1)
+code=$?
+set -e
+if [ "$code" -eq 2 ] && grep -q 'PGL_SCHEDULE is required by the schedule command' <<<"$out"; then
+  pass "no command and no PGL_SCHEDULE exits 2 naming PGL_SCHEDULE"
+else
+  fail "no command and no PGL_SCHEDULE exited $code: $out"
+fi
+
+# 7. `check` against a real server of each requested major, read-only root
 #    filesystem.
 docker network create "$NETWORK" >/dev/null
 
@@ -129,7 +142,7 @@ check_against() {
 
   errfile=$(mktemp)
   set +e
-  report=$(docker run --rm --read-only --network "$NETWORK"     -e PGL_DATABASE_URL="postgres://postgres:$PASSWORD@$server:5432/postgres?sslmode=disable"     "$IMAGE" check 2>"$errfile")
+  report=$(docker run --rm --read-only --network "$NETWORK"     -e PGL_DATABASE_URL="postgres://postgres:$PASSWORD@$server:5432/postgres?sslmode=disable"     -e TZ=America/New_York -e PGL_SCHEDULE="0 2 * * *"     "$IMAGE" check 2>"$errfile")
   code=$?
   set -e
   stderr=$(cat "$errfile")
@@ -145,6 +158,11 @@ check_against() {
   else
     fail "PostgreSQL $major: report does not show the PostgreSQL $major client tools:"$'
 '"$report"
+  fi
+  if grep -qE '^  Schedule: +0 2 \* \* \* \(America/New_York\); next run [0-9-]+ 02:00 E[SD]T$' <<<"$report"; then
+    pass "PostgreSQL $major: check shows the next run in TZ with the bundled zone data"
+  else
+    fail "PostgreSQL $major: report does not show the next run in America/New_York"
   fi
   if grep -qF "$PASSWORD" <<<"$report$stderr"; then
     fail "PostgreSQL $major: check output contains the password"

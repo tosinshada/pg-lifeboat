@@ -21,15 +21,21 @@ import (
 
 // fakeS3 is an in-memory implementation of s3API with failure injection.
 type fakeS3 struct {
-	mu       sync.Mutex
-	objects  map[string][]byte
-	uploads  map[string]map[int32][]byte
-	calls    []string
-	nextID   int
-	failOn   map[string]error // operation name -> error
-	partHook func(num int32)  // called inside UploadPart
-	inFlight int
-	peakSeen int
+	mu      sync.Mutex
+	objects map[string][]byte
+	uploads map[string]map[int32][]byte
+	calls   []string
+	nextID  int
+	failOn  map[string]error // operation name -> error
+	// failKeys makes deletes of these keys fail with the given code.
+	failKeys map[string]string
+	// pageSize limits listed contents per page; 0 means unlimited.
+	pageSize int
+	// deleteBatches records the size of each DeleteObjects request.
+	deleteBatches []int
+	partHook      func(num int32) // called inside UploadPart
+	inFlight      int
+	peakSeen      int
 }
 
 func newFakeS3() *fakeS3 {
@@ -85,6 +91,9 @@ func (f *fakeS3) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ .
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if in.Delimiter == nil {
+		return f.listContents(in), nil
+	}
 	seen := map[string]bool{}
 	var out []types.CommonPrefix
 	for k := range f.objects {

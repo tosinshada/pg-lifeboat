@@ -77,7 +77,7 @@ func TestUsageErrors(t *testing.T) {
 func TestNoArgumentsListsCommands(t *testing.T) {
 	t.Parallel()
 	r := run(context.Background(), t, nil, nil)
-	for _, cmd := range []string{"backup", "check", "list", "restore", "version"} {
+	for _, cmd := range []string{"backup", "check", "list", "prune", "restore", "schedule", "version"} {
 		if !strings.Contains(r.stderr, cmd) {
 			t.Errorf("usage %q does not list %s", r.stderr, cmd)
 		}
@@ -274,7 +274,13 @@ func TestCheckReport(t *testing.T) {
 		"  app       app_owner  UTF8      en_US.UTF-8  en_US.UTF-8\n" +
 		"  postgres  postgres   UTF8      C            C\n" +
 		"\n" +
-		"Storage: not configured (PGL_S3_BUCKET is not set)\n"
+		"Storage: not configured (PGL_S3_BUCKET is not set)\n" +
+		"\n" +
+		"Backup settings:\n" +
+		"  Schedule:    not set; the schedule command needs PGL_SCHEDULE\n" +
+		"  Retention:   off\n" +
+		"  Heartbeat:   not set\n" +
+		"  Encryption:  off; backups are not encrypted\n"
 	if r.stdout != want {
 		t.Errorf("stdout:\n%s\nwant:\n%s", r.stdout, want)
 	}

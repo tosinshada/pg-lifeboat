@@ -99,7 +99,7 @@ Proposal: the image bundles the client tools for every supported major version s
 - **`list` command** showing backup sets, their databases, sizes and status.
 - **Failure handling:** multipart uploads aborted on error, non-zero exit code, structured log lines, no overlapping runs.
 - **Heartbeat URL:** ping a URL on success and on failure (works with healthchecks.io, Uptime Kuma, Better Stack and similar).
-- **Client-side encryption** with [age](https://age-encryption.org). Backup needs only public-key recipients, so the scheduled container holds no decryption secret. Restore takes the private key through `PGL_ENCRYPTION_IDENTITY` or `PGL_ENCRYPTION_IDENTITY_FILE`. The manifest stays unencrypted so `list` and retention work without the key.
+- **Client-side encryption** with [age](https://age-encryption.org), post-quantum hybrid keys only (ML-KEM-768 + X25519, the `age-keygen` default since age 1.3). Backup needs only public-key recipients, so the scheduled container holds no decryption secret. Restore takes the private key through `PGL_ENCRYPTION_IDENTITY` or `PGL_ENCRYPTION_IDENTITY_FILE`. The manifest stays unencrypted so `list` and retention work without the key.
 
 ### Soon after
 
@@ -138,7 +138,7 @@ The process is an orchestrator around the official PostgreSQL client tools. It d
 
 ### 6.2 Backup run
 
-1. Take an in-process lock; if a run is already active, skip and log.
+1. Under `schedule`, wait for the next matching time. Runs are sequential in one loop, so they never overlap: a time that passes during a run is skipped and counted, with one warning when the run ends.
 2. Connect, read `server_version_num`, select the matching client binaries.
 3. Resolve the database list from the selection rules.
 4. Create the backup set ID (UTC timestamp).
@@ -146,7 +146,7 @@ The process is an orchestrator around the official PostgreSQL client tools. It d
 6. For each database: spawn `pg_dump -Fc -Z0`, pipe stdout through zstd and optional encryption into a multipart upload. Compute SHA-256 and byte count on the way through. Capture stderr for the log.
 7. If `pg_dump` exits non-zero or the upload fails: abort that multipart upload, record the database as failed, continue with the rest.
 8. Write `manifest.json` last, with per-database status. Set status is `complete` when the roles file and every selected database were stored, `failed` when no database was stored, and `partial` otherwise.
-9. Apply retention, send the heartbeat. The exit code reflects the set status: 0 for `complete`, 3 for `partial`, 1 for `failed`.
+9. Apply retention, send the heartbeat. The exit code reflects the set status: 0 for `complete`, 3 for `partial`, 1 for `failed`. A retention failure makes it 1 even for a `complete` set, which stays stored. The heartbeat reports success only for a `complete` set with retention succeeded; its delivery never changes the exit code.
 
 Compression is done by pg-lifeboat rather than by `pg_dump` (`-Z0`) so that behaviour is identical across client versions (built-in zstd only exists from PostgreSQL 16) and so compression can use multiple cores.
 
@@ -171,6 +171,7 @@ The daily, weekly and monthly rules are grandfather-father-son tiers. Each is th
 - **The newest complete set is never deleted**, whatever the rules say, and neither is anything newer than it. A long outage combined with `PGL_RETENTION_DAYS` alone cannot empty the bucket, and tonight's partial set survives until a complete one replaces it.
 - **Retention can be previewed:** `prune --dry-run` shows what the rules keep and delete, without taking a backup.
 - **Partial sets never fill a count or GFS slot.** They survive only through `PGL_RETENTION_DAYS`, or the safeguard for sets newer than the newest complete set.
+- **Deletion removes the manifest first**, then the set's other objects, so a set that fails halfway lists as incomplete and is retried later. Some S3-compatible servers (SeaweedFS among them) keep an empty folder once its objects are gone; a set folder with no manifest and no objects is not treated as a set.
 
 Example: daily 7, weekly 4, monthly 6 holds at most 17 sets, and usually fewer because of overlap. Together they cover about six months.
 
@@ -273,9 +274,10 @@ Environment variables, prefixed `PGL_`. Standard `AWS_*` variables and IAM role 
 | `PGL_RETENTION_MONTHLY` | none | GFS: keep the newest complete set from each of the last N months |
 | `PGL_COMPRESSION_LEVEL` | `3` | zstd level |
 | `PGL_RESTORE_TARGET_URL` | none | Server to restore onto; `--target-url` overrides it |
-| `PGL_ENCRYPTION_RECIPIENTS` | none | Comma-separated age public keys; enables encryption |
-| `PGL_ENCRYPTION_IDENTITY` | none | age private key, needed only for `restore` |
-| `PGL_HEARTBEAT_URL` | none | Pinged on success; `/fail` appended on failure |
+| `PGL_ENCRYPTION_RECIPIENTS` | none | Comma-separated age post-quantum public keys (`age1pq1…`); enables encryption. Classic X25519 keys are rejected. |
+| `PGL_ENCRYPTION_IDENTITY` | none | age post-quantum identities (`AGE-SECRET-KEY-PQ-1…`), needed only for `restore` |
+| `PGL_HEARTBEAT_URL` | none | Pinged on success; `/fail` appended to the path on failure. Only scheme and host are ever logged. |
+| `TZ` | UTC | Time zone `PGL_SCHEDULE` is evaluated in; the zone database is built into the binary |
 | `PGL_SCRATCH_DIR` | none | Enables parallel restore |
 
 Secrets can also be supplied as `*_FILE` variants for Docker secrets.

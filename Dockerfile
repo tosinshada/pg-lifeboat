@@ -62,3 +62,5 @@ COPY --from=build /out/pg-lifeboat /usr/local/bin/pg-lifeboat
 
 USER 10001:10001
 ENTRYPOINT ["pg-lifeboat"]
+# With no command the container runs the scheduler, which needs PGL_SCHEDULE.
+CMD ["schedule"]

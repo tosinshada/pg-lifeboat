@@ -47,6 +47,8 @@ type Deps struct {
 	Version string
 	// Stage is the encryption seam; nil uses stream.Identity.
 	Stage stream.Stage
+	// Encryption is recorded in the manifest; it must describe Stage.
+	Encryption manifest.Encryption
 }
 
 // Result is what a run that reached the manifest produced.
@@ -137,7 +139,7 @@ func Run(ctx context.Context, cfg *config.Config, deps Deps) (*Result, error) {
 	b.layout = storage.Layout{Prefix: cfg.Storage.Prefix, Server: cfg.ServerName}
 	location := "s3://" + deps.Store.Bucket() + "/" + b.layout.SetPath(setID)
 	logger.Info("backup started", "set", setID, "location", location, "server_version", version.Full,
-		"databases", len(selected), "client_tools", tools.Dir)
+		"databases", len(selected), "client_tools", tools.Dir, "encryption", deps.Encryption.Describe())
 
 	m := &manifest.Manifest{
 		FormatVersion: manifest.FormatVersion,
@@ -146,6 +148,7 @@ func Run(ctx context.Context, cfg *config.Config, deps Deps) (*Result, error) {
 		Server:        manifest.Server{Name: cfg.ServerName, Version: version.Full, VersionNum: version.Num},
 		Tool:          manifest.Tool{Version: deps.Version, PgDumpVersion: toolVersion},
 		Compression:   manifest.Compression,
+		Encryption:    deps.Encryption,
 	}
 
 	m.Globals, err = b.dumpGlobals(ctx, setID, passwords)
