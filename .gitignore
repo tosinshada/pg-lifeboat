@@ -86,7 +86,7 @@ golangci-report.*
 *.env
 !*.env.example
 
-# Docker/Kubernetes-style secret files used for *_FILE variables during local testing
+# Secret files used for *_FILE variables during local testing
 /secrets/
 *.secret
 *.pem

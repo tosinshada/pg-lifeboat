@@ -8,7 +8,7 @@ This is milestone 1 ("Skeleton") from section 9 of the design.
 
 ## What Changes
 
-- Initialise the git repository and a Go module with the project layout, MIT licence, README stub and lint configuration.
+- Add the Go module `github.com/tosinshada/pg-lifeboat` with the project layout, MIT licence, README stub and lint configuration.
 - Add a `pg-lifeboat` binary with two commands:
   - `version` prints the tool version.
   - `check` is a preflight: it validates configuration, connects to the server, and reports the server version, the client tools selected for it, and the databases that a backup would cover. It is the observable deliverable of this milestone and stays useful afterwards as a "is my setup right" command.

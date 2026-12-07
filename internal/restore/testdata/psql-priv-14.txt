@@ -1,0 +1,21 @@
+SET
+SET
+SET
+ERROR:  42501: permission denied to create role
+LOCATION:  CreateRole, user.c:313
+ERROR:  42501: must be superuser to alter superuser roles or change superuser attribute
+LOCATION:  AlterRole, user.c:720
+ERROR:  42501: permission denied to create role
+LOCATION:  CreateRole, user.c:313
+ERROR:  42501: must be superuser to alter superuser roles or change superuser attribute
+LOCATION:  AlterRole, user.c:720
+ERROR:  42501: permission denied to create role
+LOCATION:  CreateRole, user.c:313
+ERROR:  42501: must be superuser to alter superuser roles or change superuser attribute
+LOCATION:  AlterRole, user.c:720
+ERROR:  42501: permission denied to create role
+LOCATION:  CreateRole, user.c:313
+ERROR:  42501: must be superuser to alter superuser roles or change superuser attribute
+LOCATION:  AlterRole, user.c:720
+ERROR:  42501: must be superuser to set grantor
+LOCATION:  AddRoleMems, user.c:1522

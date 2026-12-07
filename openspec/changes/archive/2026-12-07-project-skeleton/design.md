@@ -7,8 +7,8 @@ See `proposal.md` for motivation and `docs/exploratory-design.md` for the produc
 Observed state of the working directory on 2026-12-07:
 
 - It contains only `docs/`, `openspec/`, `.claude/` and `.agents/`. There is no Go code, no `go.mod`, no Dockerfile.
-- It is **not a git repository**.
-- Local toolchain: Go 1.27.4 `windows/amd64`, Docker 29.7.2.
+- It is a git repository on `main` with one commit, tracking `https://github.com/tosinshada/pg-lifeboat`. A Go-oriented `.gitignore` is already committed.
+- Local toolchain: Go 1.27.4 `windows/amd64`, GCC 16.2.0 (MinGW-w64, WinLibs) with cgo enabled, Docker 29.7.2. `go test -race` was confirmed working locally on 2026-12-07.
 
 Constraints carried from the product design: Go; one container per server; client tools for PostgreSQL 14–19 bundled in one Debian-based image; configuration by `PGL_*` environment variables; MIT licence.
 
@@ -98,7 +98,7 @@ No init process such as `tini` is added: the binary handles signals itself and, 
 
 ### D9. Testing
 
-- **Unit tests** (default `go test ./...`): config loading and validation tables, redaction, selection rules, client-tool lookup against a temporary directory tree, exit-code mapping.
+- **Unit tests** (`go test -race ./...`, locally and in CI): config loading and validation tables, redaction, selection rules, client-tool lookup against a temporary directory tree, exit-code mapping.
 - **Integration tests** behind the `integration` build tag, using `testcontainers-go` to start `postgres:<major>`. The major comes from `PGL_TEST_PG_MAJOR` (default: newest supported) so CI can run a matrix of 14–19 while a local run starts one container. They cover connect, version detection, listing with metadata, selection against real databases, and connection failure paths.
 - **Image smoke test** (a shell script run in CI after the image build): runs `version`, runs `pg_dump --version` from each per-major directory and asserts majors 14–19 each appear, asserts the default user is not root, and runs `check` from the image against a PostgreSQL service container with a read-only root filesystem.
 
@@ -108,11 +108,11 @@ One workflow on pushes and pull requests with four jobs: `lint` (`go vet`, `gola
 
 ### D11. Repository bootstrap
 
-`git init` with `main` as the default branch, a Go-oriented `.gitignore`, `.dockerignore`, `LICENSE` (MIT), and a README stub covering what the tool is, its pre-release status, and how to build, test and run `check`. A `.gitattributes` forces LF line endings for shell scripts and the Dockerfile, since development is on Windows and the files execute on Linux.
+The repository and `.gitignore` already exist. This change adds the Go module `github.com/tosinshada/pg-lifeboat`, `.dockerignore`, `LICENSE` (MIT, "Copyright (c) 2026 Tosin Shada"), and a README stub covering what the tool is, its pre-release status, and how to build, test and run `check`. A `.gitattributes` forces LF line endings for shell scripts and the Dockerfile, since development is on Windows and the files execute on Linux.
 
 ## Risks / Trade-offs
 
-- **The race detector on Windows needs cgo and therefore a C compiler**, which may not be installed locally. → `go test -race` is required only in CI (Linux); local runs use plain `go test`, and no task depends on a local race run.
+- **The race detector on Windows needs cgo and a 64-bit C compiler.** This machine has one, but other contributors on Windows may not. → Unit tests are run with `-race` locally and in CI; the README names MinGW-w64 as the Windows prerequisite and says plain `go test ./...` works without it. The release binary is unaffected because the image builds with `CGO_ENABLED=0`.
 - **Go version drift between local, CI and the image build.** → `go.mod` declares `go 1.27` and is the single source: CI reads the version from `go.mod`, and the Dockerfile build stage uses the matching `golang:1.27` image.
 - **Client packages for an end-of-life major may leave the main PostgreSQL apt repository.** PostgreSQL 14 reached end of life on 2026-11-12. → The image smoke test fails the build if any major is missing. If 14 is moved to the archive repository, the Dockerfile adds that source for the affected version.
 - **Six client versions make the image large.** → Accepted in the product design in exchange for one image that works with any supported server. The image size is recorded in the README once measured.
@@ -127,7 +127,4 @@ Not applicable: there is nothing deployed. Rollback is deleting the branch.
 
 ## Open Questions
 
-These do not change the specs or the task breakdown, but the values are needed at the start of implementation:
-
-1. **Go module path.** Normally `github.com/<owner>/pg-lifeboat`. The GitHub owner or organisation name is needed.
-2. **Copyright holder for the MIT `LICENSE` file**, and the year line (2026).
+None. Resolved on 2026-12-07: the module path is `github.com/tosinshada/pg-lifeboat`, and the licence line is "Copyright (c) 2026 Tosin Shada".

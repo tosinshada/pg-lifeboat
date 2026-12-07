@@ -1,0 +1,18 @@
+SET
+SET
+SET
+ERROR:  42710: role "app_owner" already exists
+LOCATION:  CreateRole, user.c:382
+ALTER ROLE
+ERROR:  42710: role "plain" already exists
+LOCATION:  CreateRole, user.c:382
+ALTER ROLE
+ERROR:  42710: role "postgres" already exists
+LOCATION:  CreateRole, user.c:382
+ALTER ROLE
+ERROR:  42710: role "reader" already exists
+LOCATION:  CreateRole, user.c:382
+ALTER ROLE
+GRANT ROLE
+NOTICE:  00000: role "app_owner" has already been granted membership in role "reader" by role "postgres"
+LOCATION:  AddRoleMems, user.c:1896
