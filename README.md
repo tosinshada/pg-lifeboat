@@ -7,7 +7,7 @@ environment variables.
 
 > **Status: pre-release.** One-shot `backup`, `list` and `restore` work
 > against Amazon S3 and S3-compatible storage. Scheduling, retention,
-> encryption and verification are not implemented yet; run `backup` from an
+> heartbeat and encryption are not implemented yet; run `backup` from an
 > external scheduler for now. See
 > [`docs/exploratory-design.md`](docs/exploratory-design.md) for the design.
 
@@ -29,13 +29,13 @@ environment variables.
 | `--databases <all\|a,b,c>` | `all` | The databases to restore |
 | `--target-url <connection string>` | none | The server to restore onto; overrides `PGL_RESTORE_TARGET_URL` |
 | `--rename <old:new>` | none | Restore `old` as `new`; repeatable |
-| `--globals` | off | Apply the set's roles file before the databases |
+| `--globals[=missing\|replace]` | off | Apply the set's roles file before the databases. `--globals` alone means `missing`: create the roles the target lacks and leave existing ones unchanged. `replace` also overwrites existing roles. See [Roles](#roles) |
 | `--clean` | off | Drop and recreate existing target databases |
 | `--no-owner` | off | Do not restore ownership; objects belong to the connecting role |
 | `--no-acl` | off | Do not restore access privileges |
 
 Every check (set, databases, renames, target version, target databases,
-owner roles) runs before anything on the target is changed; if any fails,
+owner roles, the roles file) runs before anything on the target is changed; if any fails,
 restore reports all of them and changes nothing. A target database that
 exists and holds objects is never replaced without `--clean`.
 
@@ -186,6 +186,43 @@ Restoring ownership (the default) and `--globals` generally need a superuser;
 on managed services use `--no-owner` and `--no-acl`, and create the roles
 yourself.
 
+## Roles
+
+Each backup set stores the server's roles (and tablespaces) in a roles file
+written by `pg_dumpall --globals-only`. Restore applies it, before any
+database, only when `--globals` is given, in one of two modes:
+
+- **`--globals` (or `--globals=missing`)** creates the roles the target
+  lacks, with the attributes, passwords and per-role settings recorded at
+  backup time. Roles that already exist on the target are left exactly as
+  they are: their attributes, passwords and settings do not change, even
+  when they differ from the source's.
+- **`--globals=replace`** applies the roles file as written: existing roles
+  also get the source's attributes, passwords and settings.
+
+In both modes the role the target connection logs in as (its
+`session_user`, usually `postgres`) is never changed, because giving it the
+source's password would break the rest of the restore and could lock you
+out. In replace mode a warning says it was left unchanged. Write the mode
+with an equals sign: `--globals replace` is read as `--globals` followed by
+a stray argument, and is refused.
+
+Role memberships (`GRANT role TO role`) and tablespaces in the roles file
+are applied in both modes, including memberships of roles that already
+exist on the target, so an existing role can gain the memberships it had on
+the source.
+
+The roles file is downloaded, checked against the manifest and read before
+anything on the target changes. A roles file that does not match the
+manifest, cannot be read, or holds a role statement pg-lifeboat cannot
+attribute to a role (or a `DROP ROLE`) makes restore refuse with exit code
+1 and nothing changed. The summary lists the roles created and the existing
+roles left unchanged.
+
+Unless `--no-owner` is given, the owner of every database being restored
+must already exist on the target or, with `--globals`, be created by the
+roles file.
+
 ## Restore walkthrough
 
 This walkthrough runs entirely on a local Docker network: a SeaweedFS server
@@ -246,9 +283,20 @@ docker run --rm --read-only --network pgl-demo --env-file pg-lifeboat.env \
   pg-lifeboat:dev restore --databases app --no-owner
 ```
 
-Alternatively `--globals` creates the roles first; read the limitation on
-role passwords below before using it on a server whose roles you want to
-keep.
+Alternatively `--globals` creates the missing roles first, with the
+source's passwords, and leaves the roles the target already has, including
+its `postgres`, unchanged:
+
+```sh
+docker run --rm --read-only --network pgl-demo --env-file pg-lifeboat.env \
+  -e PGL_RESTORE_TARGET_URL='postgres://postgres:target-pw@pgl-demo-target:5432/postgres?sslmode=disable' \
+  pg-lifeboat:dev restore --databases app --rename app:app_owned --globals
+# Roles file:  applied (missing only): 1 created, 1 unchanged
+#   Created:         app_owner
+#   Left unchanged:  postgres
+```
+
+The target's `postgres` still logs in with `target-pw`.
 
 **Restore beside the original.** Without a target, restore goes to the
 source server. `app` exists there and holds data, so restoring it under its
@@ -283,13 +331,9 @@ docker network rm pgl-demo
   (usually `postgres`, which an `all` backup includes). Restore refuses
   before changing anything; connect the target through another database, or
   leave that database out with `--databases`.
-- **`--globals` replays the source's roles as they were**, including
-  `ALTER ROLE ... PASSWORD` for roles that already exist on the target. If
-  the target's connecting role exists on the source (typically `postgres`),
-  its password on the target is changed to the source's, and the database
-  steps that follow can fail to log in. Use `--globals` onto a target whose
-  connecting role has the same password as on the source, or create the
-  roles yourself and restore without `--globals`.
+- **Role memberships in the roles file always apply**, in both `--globals`
+  modes, so a role that already exists on the target can gain the
+  memberships it had on the source (see [Roles](#roles)).
 - **Roles restored without passwords** (when the backup role could not read
   them) cannot log in with a password until one is set; restore warns about
   this.

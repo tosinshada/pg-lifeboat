@@ -130,7 +130,7 @@ The system SHALL provide a `restore` command with these flags:
 | `--databases <all\|a,b,c>` | `all` | The databases to restore |
 | `--target-url <connection string>` | none | The server to restore onto; overrides `PGL_RESTORE_TARGET_URL` |
 | `--rename <old:new>` | none | Restore `old` as `new`; repeatable |
-| `--globals` | off | Apply the roles file first |
+| `--globals[=missing\|replace]` | off | Apply the roles file first. `--globals` alone means `missing`: create missing roles and leave existing ones unchanged. `replace` also overwrites existing roles |
 | `--clean` | off | Drop and recreate existing target databases |
 | `--no-owner` | off | Do not restore ownership |
 | `--no-acl` | off | Do not restore access privileges |
@@ -148,3 +148,11 @@ It SHALL write the restore summary to standard output. An invalid flag value SHA
 #### Scenario: Target from flag
 - **WHEN** both `--target-url` and `PGL_RESTORE_TARGET_URL` are given
 - **THEN** the server named by `--target-url` is the target
+
+#### Scenario: Globals mode
+- **WHEN** `pg-lifeboat restore --globals=replace` runs
+- **THEN** the roles file is applied in replace mode
+
+#### Scenario: Invalid globals mode
+- **WHEN** `pg-lifeboat restore --globals=all` runs
+- **THEN** an error naming the accepted values `missing` and `replace` is written to standard error and the exit code is 2

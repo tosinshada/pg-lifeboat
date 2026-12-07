@@ -78,7 +78,7 @@ func TestNoSecretsInDebugOutput(t *testing.T) {
 		if !strings.Contains(r.Stderr, "level=DEBUG") {
 			t.Errorf("%v did not log at debug:\n%s", args, r)
 		}
-		for _, secret := range []string{tests3.AdminSecret, superPassword} {
+		for _, secret := range []string{tests3.AdminSecret, src.Password} {
 			if strings.Contains(r.Stdout+r.Stderr, secret) {
 				t.Errorf("%v output contains a secret:\n%s", args, r)
 			}
@@ -137,7 +137,7 @@ func TestNoPasswordInChildArguments(t *testing.T) {
 	for time.Now().Before(deadline) {
 		out, err := runDocker("top", name, "-eo", "pid,args")
 		if err == nil {
-			if strings.Contains(out, superPassword) {
+			if strings.Contains(out, src.Password) {
 				t.Errorf("a process argument contains the password:\n%s", out)
 			}
 			if strings.Contains(out, "/pg_dump --") && strings.Contains(out, "--dbname=") {

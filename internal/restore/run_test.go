@@ -62,7 +62,7 @@ func storeSet(t *testing.T, st *storagetest.Memory, id string, names ...string) 
 		FormatVersion: 1, SetID: id, Status: manifest.StatusComplete,
 		Server: manifest.Server{Name: "prod", Version: "17.12", VersionNum: 170012},
 	}
-	g := putObject(t, st, layout.Key(id, storage.GlobalsName), []byte("CREATE ROLE o;\n"))
+	g := putObject(t, st, layout.Key(id, storage.GlobalsName), []byte(testRolesFile))
 	m.Globals = manifest.Globals{Status: manifest.EntryOK, Key: storage.GlobalsName, Bytes: g.Bytes, SHA256: g.SHA256, RolePasswords: &yes}
 	for _, n := range names {
 		key := storage.DatabaseKey(n)
@@ -79,6 +79,14 @@ func storeSet(t *testing.T, st *storagetest.Memory, id string, names ...string) 
 	st.SetObject(layout.Key(id, storage.ManifestName), data)
 	return m
 }
+
+// testRolesFile creates o, which the fake target has, and newbie, which it
+// does not.
+const testRolesFile = "SET client_encoding = 'UTF8';\n" +
+	"CREATE ROLE newbie;\nALTER ROLE newbie WITH LOGIN PASSWORD 'newbie-pw';\n" +
+	"CREATE ROLE o;\nALTER ROLE o WITH LOGIN PASSWORD 'o-pw';\n" +
+	"CREATE ROLE postgres;\nALTER ROLE postgres WITH SUPERUSER LOGIN PASSWORD 'source-pw';\n" +
+	"GRANT o TO newbie;\n"
 
 type fakeTarget struct {
 	mu       sync.Mutex
@@ -109,6 +117,7 @@ func (f *fakeTarget) Databases(context.Context) ([]pgserver.Database, error) {
 }
 func (f *fakeTarget) RoleNames(context.Context) ([]string, error)     { return f.roles, nil }
 func (f *fakeTarget) CurrentDatabase(context.Context) (string, error) { return "postgres", nil }
+func (f *fakeTarget) SessionUser(context.Context) (string, error)     { return "postgres", nil }
 func (f *fakeTarget) CreateDatabase(_ context.Context, spec pgserver.DatabaseSpec, noOwner bool) error {
 	f.record("create " + pgserver.CreateDatabaseSQL(spec, noOwner))
 	return nil
@@ -495,26 +504,57 @@ func TestRoles(t *testing.T) {
 		if res.Roles.Requested {
 			t.Error("roles step recorded")
 		}
+		if slices.Contains(f.store.Calls(), "get "+layout.Key(f.m.SetID, storage.GlobalsName)) {
+			t.Error("the roles file was read without --globals")
+		}
 	})
 
-	t.Run("already present", func(t *testing.T) {
+	t.Run("missing mode", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t, "a")
-		f.tools.stderr = []string{`ERROR:  42710: role "o" already exists`, "LOCATION:  CreateRole, user.c:382"}
-		res, err := f.run(context.Background(), Options{Globals: true})
+		f.tools.stderr = []string{`ERROR:  42710: tablespace "ts" already exists`, "LOCATION:  CreateTableSpace, tablespace.c:300"}
+		res, err := f.run(context.Background(), Options{Globals: GlobalsMissing})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !res.Complete() || res.Roles.Duplicates != 1 {
 			t.Errorf("roles %+v, complete %v", res.Roles, res.Complete())
 		}
-		if f.tools.runs[0].Tool != "psql" || f.tools.runs[0].Input != "CREATE ROLE o;\n" {
-			t.Errorf("first run %+v, want psql with the roles file", f.tools.runs[0])
+		want := "SET client_encoding = 'UTF8';\nCREATE ROLE newbie;\nALTER ROLE newbie WITH LOGIN PASSWORD 'newbie-pw';\nGRANT o TO newbie;\n"
+		input := f.tools.runs[0].Input
+		if f.tools.runs[0].Tool != "psql" || input != string(res.Plan.Roles.Script) || nonBlank(input) != want {
+			t.Errorf("first run %s with input\n%s\nwant psql with\n%s", f.tools.runs[0].Tool, input, want)
 		}
 		wantArgs := []string{"--no-psqlrc", "--no-password", "--set=ON_ERROR_STOP=0", "--set=VERBOSITY=verbose",
 			"--dbname=dbname='postgres' host='db.example.com' port='5432' sslmode='disable' user='restorer'"}
 		if !reflect.DeepEqual(f.tools.runs[0].Args, wantArgs) {
 			t.Errorf("psql args %q", f.tools.runs[0].Args)
+		}
+		r := res.Roles
+		if r.Mode != GlobalsMissing || !reflect.DeepEqual(r.Created, []string{"newbie"}) ||
+			!reflect.DeepEqual(r.Unchanged, []string{"o", "postgres"}) || r.Replaced != nil {
+			t.Errorf("roles outcome %+v", r)
+		}
+	})
+
+	t.Run("replace mode", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, "a")
+		res, err := f.run(context.Background(), Options{Globals: GlobalsReplace})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := strings.Replace(testRolesFile, "CREATE ROLE postgres;\nALTER ROLE postgres WITH SUPERUSER LOGIN PASSWORD 'source-pw';\n", "", 1)
+		if input := f.tools.runs[0].Input; input != string(res.Plan.Roles.Script) || nonBlank(input) != want {
+			t.Errorf("psql input\n%s\nwant\n%s", input, want)
+		}
+		r := res.Roles
+		if r.Mode != GlobalsReplace || !reflect.DeepEqual(r.Created, []string{"newbie"}) ||
+			!reflect.DeepEqual(r.Replaced, []string{"o"}) || !reflect.DeepEqual(r.Unchanged, []string{"postgres"}) {
+			t.Errorf("roles outcome %+v", r)
+		}
+		if !strings.Contains(f.logs.String(), "role postgres is left unchanged: the target connection logs in as postgres") {
+			t.Errorf("no connecting-role warning:\n%s", f.logs.String())
 		}
 	})
 
@@ -522,7 +562,7 @@ func TestRoles(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t, "a")
 		f.tools.stderr = []string{"ERROR:  42501: permission denied to create role"}
-		res, err := f.run(context.Background(), Options{Globals: true})
+		res, err := f.run(context.Background(), Options{Globals: GlobalsMissing})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -533,6 +573,89 @@ func TestRoles(t *testing.T) {
 			t.Errorf("the failure was not logged as an error:\n%s", f.logs.String())
 		}
 	})
+}
+
+// nonBlank drops the blank lines that skipped statements leave behind.
+func nonBlank(s string) string {
+	var b strings.Builder
+	for l := range strings.Lines(s) {
+		if strings.TrimSpace(l) != "" {
+			b.WriteString(l)
+		}
+	}
+	return b.String()
+}
+
+// A roles file that cannot be used is a refusal: nothing on the target
+// changes and no tool runs.
+func TestRolesFileRefusals(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		alter func(t *testing.T, f *fixture, key string)
+		want  string
+	}{
+		{"corrupted", func(_ *testing.T, f *fixture, key string) {
+			stored, _ := f.store.Object(key)
+			data := append([]byte(nil), stored...)
+			data[len(data)/2] ^= 0x40
+			f.store.SetObject(key, data)
+		}, "checksum mismatch: s3://memory/" + layout.Key("2026-12-07T020000Z", storage.GlobalsName) + " does not match the manifest"},
+		{"missing", func(_ *testing.T, f *fixture, key string) {
+			f.store.FailGet = func(k string) error {
+				if k == key {
+					return fmt.Errorf("reading memory/%s: %w", k, storage.ErrNotFound)
+				}
+				return nil
+			}
+		}, "the roles file cannot be read: reading memory/pg/prod/2026-12-07T020000Z/globals.sql.zst: object not found"},
+		{"oversized", func(_ *testing.T, f *fixture, key string) {
+			f.store.SetObject(key, make([]byte, rolesFileLimit+1))
+		}, "larger than the 67108864-byte limit"},
+		{"unattributable", func(t *testing.T, f *fixture, key string) {
+			g := putObject(t, f.store, key, []byte("CREATE ROLE a;\nDROP ROLE a;\n"))
+			f.m.Globals.Bytes, f.m.Globals.SHA256 = g.Bytes, g.SHA256
+			putManifest(t, f.store, layout, f.m)
+		}, "line 2: DROP ROLE statement"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, "a")
+			tt.alter(t, f, layout.Key(f.m.SetID, storage.GlobalsName))
+			_, err := f.run(context.Background(), Options{Globals: GlobalsMissing})
+			if !IsRefusal(err) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want a refusal containing %q", err, tt.want)
+			}
+			if tt.name == "corrupted" {
+				var ce *ChecksumError
+				if !errors.As(err, &ce) || !strings.Contains(err.Error(), "nothing was applied") {
+					t.Errorf("not a checksum error: %v", err)
+				}
+			}
+			for _, c := range f.target.calls {
+				if !strings.HasPrefix(c, "check ") {
+					t.Errorf("target changed: %s", c)
+				}
+			}
+			if len(f.tools.runs) != 0 {
+				t.Errorf("tools ran: %+v", f.tools.runs)
+			}
+		})
+	}
+}
+
+func TestReadRolesFileLimitDecompressed(t *testing.T) {
+	t.Parallel()
+	st := storagetest.NewMemory()
+	want := putObject(t, st, "k", bytes.Repeat([]byte("SET a = 1;\n"), 1000))
+	_, err := readRolesFile(context.Background(), st, "k", want, stream.Identity{}, 5000)
+	if err == nil || !strings.Contains(err.Error(), "limit for roles files (decompressed)") {
+		t.Errorf("err = %v", err)
+	}
+	if f, err := readRolesFile(context.Background(), st, "k", want, stream.Identity{}, 1<<20); err != nil || len(f.units) == 0 {
+		t.Errorf("within the limit: %v", err)
+	}
 }
 
 func TestCancellationDuringRestore(t *testing.T) {

@@ -226,6 +226,32 @@ func TestRolePasswordVisibility(t *testing.T) {
 	}
 }
 
+func TestSessionUser(t *testing.T) {
+	srv := testpg.Start(t, "integration-pw")
+	srv.Exec(t, `CREATE ROLE plain LOGIN PASSWORD 'plain-pw'`)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		url  string
+		want string
+	}{
+		{srv.URL, "postgres"},
+		{srv.URLAs("plain", "plain-pw", "postgres"), "plain"},
+	} {
+		sess, err := pgserver.Connect(ctx, connection(t, tc.url), 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := sess.SessionUser(ctx)
+		_ = sess.Close(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("session user = %q, want %q", got, tc.want)
+		}
+	}
+}
+
 func TestTargetState(t *testing.T) {
 	srv := testpg.Start(t, "integration-pw")
 	srv.Exec(t,

@@ -40,6 +40,16 @@ func (s *Session) CurrentDatabase(ctx context.Context) (string, error) {
 	return name, nil
 }
 
+// SessionUser returns the role the session logged in as. It is unaffected
+// by SET ROLE, unlike current_user.
+func (s *Session) SessionUser(ctx context.Context) (string, error) {
+	var name string
+	if err := s.conn.QueryRow(ctx, "SELECT session_user").Scan(&name); err != nil {
+		return "", fmt.Errorf("reading the session user: %w", err)
+	}
+	return name, nil
+}
+
 // RoleNames lists the names of the server's roles.
 func (s *Session) RoleNames(ctx context.Context) ([]string, error) {
 	rows, err := s.conn.Query(ctx, "SELECT rolname FROM pg_catalog.pg_roles ORDER BY rolname")

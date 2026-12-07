@@ -75,7 +75,7 @@ type Options struct {
 	// Databases are the databases to restore; empty means every stored one.
 	Databases []string
 	Renames   []Rename
-	Globals   bool
+	Globals   GlobalsMode
 	Clean     bool
 	NoOwner   bool
 	NoACL     bool
@@ -95,6 +95,15 @@ type Target struct {
 	Roles     []string
 	// ConnDatabase is the database the target connection uses.
 	ConnDatabase string
+	// SessionUser is the role the target connection logged in as.
+	SessionUser string
+}
+
+// RolesInput is the roles file as read during planning: the parsed file, or
+// why it could not be read, verified or parsed.
+type RolesInput struct {
+	File *RolesFile
+	Err  error
 }
 
 // Mode is how a database is created on the target.
@@ -138,9 +147,11 @@ func (i Item) Renamed() bool { return i.Target != i.Source.Name }
 // Plan is a restore that passed every check.
 type Plan struct {
 	Manifest *manifest.Manifest
-	Globals  bool
-	NoOwner  bool
-	NoACL    bool
+	Globals  GlobalsMode
+	// Roles is the filtered roles file; set when Globals is requested.
+	Roles   *RolesSelection
+	NoOwner bool
+	NoACL   bool
 	// Items are in source name order.
 	Items []Item
 	// Warnings are shown before the restore starts.
@@ -150,7 +161,13 @@ type Plan struct {
 // Refusal lists every check that failed. Nothing has been changed.
 type Refusal struct {
 	Problems []string
+	// Causes are the errors behind some of the problems, such as a
+	// *ChecksumError for the roles file.
+	Causes []error
 }
+
+// Unwrap returns the causes.
+func (r *Refusal) Unwrap() []error { return r.Causes }
 
 func (r *Refusal) Error() string {
 	if len(r.Problems) == 1 {
@@ -165,10 +182,12 @@ func IsRefusal(err error) bool {
 	return errors.As(err, &r)
 }
 
-// Build checks the restore against the set and the target and returns a plan,
-// or a Refusal listing every failed check.
-func Build(m *manifest.Manifest, opts Options, target Target) (*Plan, error) {
+// Build checks the restore against the set, the target and, when the roles
+// file is requested, the roles file read for it, and returns a plan, or a
+// Refusal listing every failed check.
+func Build(m *manifest.Manifest, opts Options, target Target, roles RolesInput) (*Plan, error) {
 	var problems []string
+	var causes []error
 	refuse := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	plan := &Plan{Manifest: m, Globals: opts.Globals, NoOwner: opts.NoOwner, NoACL: opts.NoACL}
 
@@ -291,34 +310,57 @@ func Build(m *manifest.Manifest, opts Options, target Target) (*Plan, error) {
 			strings.Join(blocked, ", "))
 	}
 
-	// Owner roles.
-	if !opts.NoOwner && !opts.Globals {
+	// Roles file.
+	if opts.Globals.Requested() {
+		switch {
+		case !m.Globals.Stored():
+			refuse("--globals was given but set %s has no stored roles file", m.SetID)
+		case roles.Err != nil:
+			refuse("%s", roles.Err.Error())
+			causes = append(causes, roles.Err)
+		case roles.File == nil:
+			refuse("the roles file of set %s was not read", m.SetID)
+		default:
+			plan.Roles = roles.File.Filter(opts.Globals, target.Roles, target.SessionUser)
+			if opts.Globals == GlobalsReplace && slices.Contains(plan.Roles.Unchanged, target.SessionUser) {
+				plan.Warnings = append(plan.Warnings, fmt.Sprintf("role %s is left unchanged: the target connection logs in as %s, "+
+					"and giving it the source's password or attributes would break the rest of the restore", target.SessionUser, target.SessionUser))
+			}
+			if m.Globals.RolePasswords != nil && !*m.Globals.RolePasswords {
+				plan.Warnings = append(plan.Warnings, "the roles file has no passwords: the roles it creates have none "+
+					"and cannot log in with a password until one is set")
+			}
+		}
+	}
+
+	// Owner roles: they must exist on the target or be created by the roles
+	// file. Without a readable roles file, the refusal above already stops
+	// the restore.
+	if !opts.NoOwner && (!opts.Globals.Requested() || plan.Roles != nil) {
 		var missing []string
 		for _, it := range plan.Items {
 			o := it.Source.Owner
-			if o != "" && !slices.Contains(target.Roles, o) && !slices.Contains(missing, o) {
+			switch {
+			case o == "", slices.Contains(target.Roles, o), slices.Contains(missing, o):
+			case plan.Roles != nil && slices.Contains(plan.Roles.File, o):
+			default:
 				missing = append(missing, o)
 			}
 		}
 		if len(missing) > 0 {
 			sort.Strings(missing)
-			refuse("owner roles missing on the target: %s; restore them with --globals or restore without ownership with --no-owner",
-				strings.Join(missing, ", "))
-		}
-	}
-
-	// Roles file.
-	if opts.Globals {
-		switch {
-		case !m.Globals.Stored():
-			refuse("--globals was given but set %s has no stored roles file", m.SetID)
-		case m.Globals.RolePasswords != nil && !*m.Globals.RolePasswords:
-			plan.Warnings = append(plan.Warnings, "the roles file has no passwords: restored roles have none and cannot log in with a password until one is set")
+			if opts.Globals.Requested() {
+				refuse("owner roles missing on the target and not created by the roles file: %s; restore without ownership with --no-owner",
+					strings.Join(missing, ", "))
+			} else {
+				refuse("owner roles missing on the target: %s; restore them with --globals or restore without ownership with --no-owner",
+					strings.Join(missing, ", "))
+			}
 		}
 	}
 
 	if len(problems) > 0 {
-		return nil, &Refusal{Problems: problems}
+		return nil, &Refusal{Problems: problems, Causes: causes}
 	}
 	return plan, nil
 }

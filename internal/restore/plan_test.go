@@ -37,6 +37,7 @@ func target(major int, dbs ...TargetDatabase) Target {
 		Databases:    map[string]TargetDatabase{"postgres": {Name: "postgres", Empty: true}},
 		Roles:        []string{"postgres", "o"},
 		ConnDatabase: "postgres",
+		SessionUser:  "postgres",
 	}
 	for _, d := range dbs {
 		t.Databases[d.Name] = d
@@ -58,6 +59,13 @@ func items(p *Plan) []planned {
 	return out
 }
 
+// rolesInput parses a roles file for Build.
+func rolesInput(t *testing.T, content string) RolesInput {
+	t.Helper()
+	f, err := ParseRolesFile([]byte(content))
+	return RolesInput{File: f, Err: err}
+}
+
 func TestBuildRefusals(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -65,6 +73,7 @@ func TestBuildRefusals(t *testing.T) {
 		m      *manifest.Manifest
 		opts   Options
 		target Target
+		roles  string
 		want   []string
 	}{
 		{
@@ -117,8 +126,23 @@ func TestBuildRefusals(t *testing.T) {
 				m.Globals = manifest.Globals{Status: manifest.EntryFailed, Error: "x"}
 				return m
 			}(),
-			target: target(17), opts: Options{Globals: true},
+			target: target(17), opts: Options{Globals: GlobalsMissing},
 			want: []string{"--globals was given but set 2026-12-07T020000Z has no stored roles file"},
+		},
+		{
+			name: "owner role absent from the roles file", m: set(17, stored("app", "app_owner"), stored("b", "o")), target: target(17),
+			opts: Options{Globals: GlobalsMissing}, roles: "CREATE ROLE reader;\nALTER ROLE app_owner WITH LOGIN;\n",
+			want: []string{"owner roles missing on the target and not created by the roles file: app_owner; restore without ownership with --no-owner"},
+		},
+		{
+			name: "owner role absent from the roles file in replace mode", m: set(17, stored("app", "app_owner")), target: target(17),
+			opts: Options{Globals: GlobalsReplace}, roles: "CREATE ROLE reader;\n",
+			want: []string{"owner roles missing on the target and not created by the roles file: app_owner"},
+		},
+		{
+			name: "roles file that drops a role", m: set(17, stored("app", "app_owner")), target: target(17),
+			opts: Options{Globals: GlobalsMissing}, roles: "CREATE ROLE app_owner;\nDROP ROLE x;\n",
+			want: []string{"the roles file cannot be applied: line 2: DROP ROLE statement"},
 		},
 		{
 			name: "every problem reported together", m: set(17, stored("a", "x_owner"), stored("b", "o")),
@@ -130,7 +154,7 @@ func TestBuildRefusals(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			plan, err := Build(tt.m, tt.opts, tt.target)
+			plan, err := Build(tt.m, tt.opts, tt.target, rolesInput(t, tt.roles))
 			var r *Refusal
 			if !errors.As(err, &r) {
 				t.Fatalf("Build = %v, %v; want a refusal", plan, err)
@@ -143,7 +167,25 @@ func TestBuildRefusals(t *testing.T) {
 					t.Errorf("refusal lacks %q:\n%v", w, err)
 				}
 			}
+			// --globals is suggested only to those who did not give it.
+			if tt.opts.Globals.Requested() && strings.Contains(err.Error(), "with --globals") {
+				t.Errorf("refusal suggests --globals, which was given:\n%v", err)
+			}
 		})
+	}
+}
+
+func TestBuildRolesFileUnreadable(t *testing.T) {
+	t.Parallel()
+	ce := &ChecksumError{Location: "s3://b/k", Unused: true}
+	_, err := Build(set(17, stored("app", "app_owner")), Options{Globals: GlobalsMissing}, target(17), RolesInput{Err: ce})
+	var r *Refusal
+	var got *ChecksumError
+	if !errors.As(err, &r) || len(r.Problems) != 1 || !errors.As(err, &got) || got != ce {
+		t.Fatalf("Build = %v; want only the checksum refusal", err)
+	}
+	if !strings.Contains(err.Error(), "checksum mismatch: s3://b/k") {
+		t.Errorf("refusal: %v", err)
 	}
 }
 
@@ -154,6 +196,7 @@ func TestBuildPlans(t *testing.T) {
 		m        *manifest.Manifest
 		opts     Options
 		target   Target
+		roles    string
 		want     []planned
 		warnings []string
 	}{
@@ -211,15 +254,36 @@ func TestBuildPlans(t *testing.T) {
 				m.Globals.RolePasswords = &no
 				return m
 			}(),
-			target: target(17), opts: Options{Globals: true},
+			target: target(17), opts: Options{Globals: GlobalsMissing}, roles: "CREATE ROLE app_owner;\n",
 			want:     []planned{{"app", "app", FromArchive, false}},
-			warnings: []string{"the roles file has no passwords"},
+			warnings: []string{"the roles file has no passwords: the roles it creates have none"},
+		},
+		{
+			name: "owner created by the roles file, with passwords: no warning", m: set(17, stored("app", "app_owner")), target: target(17),
+			opts: Options{Globals: GlobalsMissing}, roles: "CREATE ROLE app_owner;\nCREATE ROLE postgres;\nALTER ROLE postgres WITH PASSWORD 'x';\n",
+			want: []planned{{"app", "app", FromArchive, false}},
+		},
+		{
+			name: "replace mode warns about the connecting role", m: set(17, stored("app", "o")), target: target(17),
+			opts: Options{Globals: GlobalsReplace}, roles: "CREATE ROLE postgres;\nALTER ROLE postgres WITH PASSWORD 'x';\nCREATE ROLE o;\n",
+			want:     []planned{{"app", "app", FromArchive, false}},
+			warnings: []string{"role postgres is left unchanged: the target connection logs in as postgres"},
+		},
+		{
+			name: "replace mode without the connecting role in the file: no warning", m: set(17, stored("app", "o")), target: target(17),
+			opts: Options{Globals: GlobalsReplace}, roles: "CREATE ROLE o;\n",
+			want: []planned{{"app", "app", FromArchive, false}},
+		},
+		{
+			name: "--no-owner with --globals skips the owner check", m: set(17, stored("app", "app_owner")), target: target(17),
+			opts: Options{Globals: GlobalsMissing, NoOwner: true}, roles: "CREATE ROLE reader;\n",
+			want: []planned{{"app", "app", FromArchive, false}},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			plan, err := Build(tt.m, tt.opts, tt.target)
+			plan, err := Build(tt.m, tt.opts, tt.target, rolesInput(t, tt.roles))
 			if err != nil {
 				t.Fatal(err)
 			}

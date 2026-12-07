@@ -52,6 +52,7 @@ func (fakeRestoreSession) RoleNames(context.Context) ([]string, error) {
 	return []string{"postgres", "o"}, nil
 }
 func (fakeRestoreSession) CurrentDatabase(context.Context) (string, error) { return "postgres", nil }
+func (fakeRestoreSession) SessionUser(context.Context) (string, error)     { return "restorer", nil }
 func (fakeRestoreSession) CreateDatabase(context.Context, pgserver.DatabaseSpec, bool) error {
 	return nil
 }
@@ -78,7 +79,8 @@ func storeRestorableSet(t *testing.T, st *storagetest.Memory, names ...string) {
 		return w.Digest().Bytes(), w.Digest().SHA256()
 	}
 	yes := true
-	n, sum := put(storage.GlobalsName, []byte("CREATE ROLE o;\n"))
+	n, sum := put(storage.GlobalsName, []byte("CREATE ROLE o;\nCREATE ROLE newbie;\n"+
+		"CREATE ROLE restorer;\nALTER ROLE restorer WITH LOGIN PASSWORD 'source-pw';\n"))
 	m := &manifest.Manifest{
 		FormatVersion: 1, SetID: id, Status: manifest.StatusComplete,
 		Server:  manifest.Server{Name: "prod-main", Version: "17.12", VersionNum: 170012},
@@ -172,6 +174,12 @@ func TestRestoreFlagValidation(t *testing.T) {
 		{[]string{"--databases", ","}, "--databases is empty"},
 		{[]string{"--databases", "all,app"}, "cannot be combined"},
 		{[]string{"--frobnicate"}, "unknown flag"},
+		{[]string{"--globals=all"}, `invalid --globals value "all": use missing`},
+		{[]string{"--globals=all"}, "or replace"},
+		{[]string{"--globals="}, `invalid --globals value ""`},
+		{[]string{"--globals", "replace"}, `unexpected argument "replace": write --globals=replace, with an equals sign`},
+		{[]string{"--globals", "missing"}, "write --globals=missing"},
+		{[]string{"stray"}, `unknown command "stray"`},
 	} {
 		h, target := restoreHarness(t)
 		r := h.run(context.Background(), append([]string{"restore"}, tt.args...)...)

@@ -36,6 +36,10 @@ func (e StatementError) Duplicate() bool { return e.SQLState == sqlstateDuplicat
 type RolesOutcome struct {
 	// Requested is set when --globals was given.
 	Requested bool
+	Mode      GlobalsMode
+	// Created, Replaced and Unchanged are the roles of the file by what the
+	// restore did with their statements (see RolesSelection).
+	Created, Replaced, Unchanged []string
 	// Duplicates counts statements that failed because the object exists.
 	Duplicates int
 	// Errors are the other failed statements.

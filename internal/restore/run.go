@@ -1,9 +1,11 @@
 package restore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -23,6 +25,7 @@ type Session interface {
 	Databases(ctx context.Context) ([]pgserver.Database, error)
 	RoleNames(ctx context.Context) ([]string, error)
 	CurrentDatabase(ctx context.Context) (string, error)
+	SessionUser(ctx context.Context) (string, error)
 	CreateDatabase(ctx context.Context, spec pgserver.DatabaseSpec, noOwner bool) error
 	DropDatabase(ctx context.Context, name string) error
 	Close(ctx context.Context) error
@@ -170,7 +173,16 @@ func Run(ctx context.Context, cfg *config.Config, req Request, deps Deps) (*Resu
 	if err != nil {
 		return nil, err
 	}
-	plan, err := Build(m, req.Options, target)
+	var roles RolesInput
+	if req.Options.Globals.Requested() && m.Globals.Stored() {
+		key := layout.Key(m.SetID, m.Globals.Key)
+		logger.Info("reading the roles file", "object", "s3://"+deps.Store.Bucket()+"/"+key)
+		roles.File, roles.Err = readRolesFile(ctx, deps.Store, key, Expected{Bytes: m.Globals.Bytes, SHA256: m.Globals.SHA256}, deps.Stage, rolesFileLimit)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	plan, err := Build(m, req.Options, target, roles)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +210,9 @@ func snapshot(ctx context.Context, cn Connector, sess Session, conn config.Conne
 		return t, err
 	}
 	if t.ConnDatabase, err = sess.CurrentDatabase(ctx); err != nil {
+		return t, err
+	}
+	if t.SessionUser, err = sess.SessionUser(ctx); err != nil {
 		return t, err
 	}
 	if t.Roles, err = sess.RoleNames(ctx); err != nil {
@@ -229,6 +244,55 @@ func snapshot(ctx context.Context, cn Connector, sess Session, conn config.Conne
 		t.Databases[d.Name] = TargetDatabase{Name: d.Name, Empty: empty}
 	}
 	return t, nil
+}
+
+// rolesFileLimit caps the roles file read during planning, both as stored
+// and decompressed (design D4). Roles files are kilobytes even with
+// thousands of roles.
+const rolesFileLimit = 64 << 20
+
+// readRolesFile reads the roles object into memory, verifies it against the
+// manifest, decompresses and parses it. Nothing is applied: a problem here
+// becomes a refusal.
+func readRolesFile(ctx context.Context, store storage.Store, key string, want Expected, stage stream.Stage, limit int64) (*RolesFile, error) {
+	location := "s3://" + store.Bucket() + "/" + key
+	tooLarge := func(what string) error {
+		return fmt.Errorf("the roles file %s is larger than the %d-byte limit for roles files (%s)", location, limit, what)
+	}
+	obj, err := store.Get(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("the roles file cannot be read: %w", err)
+	}
+	defer func() { _ = obj.Body.Close() }()
+	if obj.Size > limit {
+		return nil, tooLarge("as stored")
+	}
+	raw, err := io.ReadAll(io.LimitReader(obj.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("the roles file cannot be read: reading %s: %w", location, err)
+	}
+	if int64(len(raw)) > limit {
+		return nil, tooLarge("as stored")
+	}
+	r, err := stream.NewReader(bytes.NewReader(raw), stage)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	sql, decodeErr := io.ReadAll(io.LimitReader(r, limit+1))
+	if err := r.Drain(); err != nil {
+		return nil, fmt.Errorf("the roles file cannot be read: reading %s: %w", location, err)
+	}
+	if d := r.Digest(); d.Bytes() != want.Bytes || d.SHA256() != want.SHA256 {
+		return nil, &ChecksumError{Location: location, Want: want, GotBytes: d.Bytes(), GotSHA256: d.SHA256(), DecodeError: decodeErr, Unused: true}
+	}
+	if decodeErr != nil {
+		return nil, fmt.Errorf("the roles file cannot be read: decompressing %s: %w", location, decodeErr)
+	}
+	if int64(len(sql)) > limit {
+		return nil, tooLarge("decompressed")
+	}
+	return ParseRolesFile(sql)
 }
 
 func isEmpty(ctx context.Context, cn Connector, conn config.Connection, db string, timeout time.Duration) (bool, error) {
@@ -267,7 +331,7 @@ func (e *executor) run(ctx context.Context) (*Result, error) {
 		res.Databases = append(res.Databases, DatabaseResult{Item: it, Status: DBNotStarted})
 	}
 
-	if e.plan.Globals {
+	if e.plan.Globals.Requested() {
 		res.Roles = e.applyRoles(ctx)
 		if errors.Is(res.Roles.Err, pgtool.ErrInterrupted) {
 			res.Interrupted = true
@@ -363,13 +427,17 @@ func (e *executor) restoreDatabase(ctx context.Context, it Item) error {
 }
 
 func (e *executor) applyRoles(ctx context.Context) RolesOutcome {
-	out := RolesOutcome{Requested: true}
-	g := e.plan.Manifest.Globals
-	e.logger.Info("applying the roles file")
+	sel := e.plan.Roles
+	out := RolesOutcome{Requested: true, Mode: sel.Mode, Created: sel.Created, Replaced: sel.Replaced, Unchanged: sel.Unchanged}
+	e.logger.Info("applying the roles file", "mode", sel.Mode.String(),
+		"create", len(sel.Created), "replace", len(sel.Replaced), "unchanged", len(sel.Unchanged))
 	cmd := e.command(e.tools.Psql, PsqlArgs(e.conn, e.connDB)...)
 	cmd.OnStderrLine = out.collect
-	key := e.layout.Key(e.plan.Manifest.SetID, g.Key)
-	err := feedObject(ctx, e.deps.Store, e.deps.Run, key, Expected{Bytes: g.Bytes, SHA256: g.SHA256}, e.deps.Stage, cmd)
+	cmd.Stdin = bytes.NewReader(sel.Script)
+	err := e.deps.Run(ctx, cmd)
+	if ctx.Err() != nil {
+		err = fmt.Errorf("%w: %w", pgtool.ErrInterrupted, ctx.Err())
+	}
 	if err != nil {
 		out.Err = err
 		e.logger.Error("applying the roles file failed", "error", err.Error())

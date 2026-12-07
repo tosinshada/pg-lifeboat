@@ -35,10 +35,12 @@ const (
 	bucket         = "backups"
 	serverName     = "prod-main"
 	prefix         = "pg"
-	// superPassword is shared by every test server: a roles file restored
-	// with --globals carries the source's postgres password onto the target.
-	superPassword = "e2e-super-s3cr3t"
 )
+
+// superPassword is the postgres password of the server with the given
+// alias. Every server has its own, so a restore that changed the target's
+// postgres password to the source's would be caught.
+func superPassword(alias string) string { return "e2e-" + alias + "-s3cr3t" }
 
 func image() string {
 	if v := os.Getenv(imageEnv); v != "" {
@@ -84,8 +86,10 @@ func newEnv(t *testing.T) *env {
 type pgServer struct {
 	Major int
 	Alias string
-	host  string
-	port  int
+	// Password is the postgres role's password.
+	Password string
+	host     string
+	port     int
 }
 
 // startPostgres runs postgres:<major> with the given network alias.
@@ -95,7 +99,7 @@ func (e *env) startPostgres(major int, alias string) pgServer {
 	defer cancel()
 	ctr, err := postgres.Run(ctx, "postgres:"+strconv.Itoa(major),
 		postgres.WithUsername("postgres"),
-		postgres.WithPassword(superPassword),
+		postgres.WithPassword(superPassword(alias)),
 		postgres.WithDatabase("postgres"),
 		postgres.BasicWaitStrategies(),
 		network.WithNetwork([]string{alias}, e.nw),
@@ -112,7 +116,7 @@ func (e *env) startPostgres(major int, alias string) pgServer {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return pgServer{Major: major, Alias: alias, host: host, port: int(port.Num())}
+	return pgServer{Major: major, Alias: alias, Password: superPassword(alias), host: host, port: int(port.Num())}
 }
 
 func pgURL(user, password, hostport, db string) string {
@@ -131,14 +135,14 @@ func (s pgServer) NetURL(user, password, db string) string {
 }
 
 // SuperURL connects as postgres from a container on the network.
-func (s pgServer) SuperURL(db string) string { return s.NetURL("postgres", superPassword, db) }
+func (s pgServer) SuperURL(db string) string { return s.NetURL("postgres", s.Password, db) }
 
 // connect opens a superuser connection to db from the test process.
 func (s pgServer) connect(t *testing.T, db string) *pgx.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	c, err := pgx.Connect(ctx, s.URL("postgres", superPassword, db))
+	c, err := pgx.Connect(ctx, s.URL("postgres", s.Password, db))
 	if err != nil {
 		t.Fatalf("connecting to %s on %s: %v", db, s.Alias, err)
 	}

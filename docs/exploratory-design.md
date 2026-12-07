@@ -88,7 +88,7 @@ Proposal: the image bundles the client tools for every supported major version s
 
 ### MVP
 
-- **Scheduled backups** with a cron expression (`PGL_SCHEDULE`), plus one-shot `backup` for use under an external scheduler (Kubernetes CronJob, ECS scheduled task).
+- **Scheduled backups** with a cron expression (`PGL_SCHEDULE`), plus one-shot `backup` for use under an external scheduler such as host cron.
 - **Database selection:** `all` (every database that allows connections and is not a template), an include list, or an exclude list. Databases are discovered at each run, so new ones are picked up automatically.
 - **Globals backup** (roles, tablespaces).
 - **Streaming pipeline** with zstd compression and bounded memory.
@@ -103,10 +103,9 @@ Proposal: the image bundles the client tools for every supported major version s
 
 ### Soon after
 
-- **Webhook notifications** (Slack/Discord-compatible JSON).
-- **`verify` command:** restore the latest backup into a throwaway database and run sanity checks. An untested backup is the most common way these setups fail.
-- **Prometheus metrics** endpoint: last success timestamp, duration, bytes per database.
 - **Per-database concurrency** (dump N databases at once).
+
+Dropped on 2026-12-07: a `verify` command, webhook notifications and a Prometheus metrics endpoint. The heartbeat covers alerting (heartbeat services forward to chat and email), and `restore --target-url` onto a scratch server covers restore testing.
 
 ### Later, if wanted
 
@@ -147,7 +146,7 @@ The process is an orchestrator around the official PostgreSQL client tools. It d
 6. For each database: spawn `pg_dump -Fc -Z0`, pipe stdout through zstd and optional encryption into a multipart upload. Compute SHA-256 and byte count on the way through. Capture stderr for the log.
 7. If `pg_dump` exits non-zero or the upload fails: abort that multipart upload, record the database as failed, continue with the rest.
 8. Write `manifest.json` last, with per-database status. Set status is `complete` when the roles file and every selected database were stored, `failed` when no database was stored, and `partial` otherwise.
-9. Apply retention, send heartbeat/notification. The exit code reflects the set status: 0 for `complete`, 3 for `partial`, 1 for `failed`.
+9. Apply retention, send the heartbeat. The exit code reflects the set status: 0 for `complete`, 3 for `partial`, 1 for `failed`.
 
 Compression is done by pg-lifeboat rather than by `pg_dump` (`-Z0`) so that behaviour is identical across client versions (built-in zstd only exists from PostgreSQL 16) and so compression can use multiple cores.
 
@@ -160,7 +159,7 @@ Retention runs after the manifest is written, using only manifests, so it works 
 | Rule | Keeps |
 | --- | --- |
 | `PGL_RETENTION_COUNT=N` | The N newest complete sets |
-| `PGL_RETENTION_DAYS=N` | Every set (complete or partial) newer than N days |
+| `PGL_RETENTION_DAYS=N` | Every set newer than N days, whatever its status |
 | `PGL_RETENTION_DAILY=N` | The newest complete set from each of the N most recent days that have one |
 | `PGL_RETENTION_WEEKLY=N` | The newest complete set from each of the N most recent ISO weeks that have one |
 | `PGL_RETENTION_MONTHLY=N` | The newest complete set from each of the N most recent calendar months that have one |
@@ -169,8 +168,9 @@ The daily, weekly and monthly rules are grandfather-father-son tiers. Each is th
 
 - **Buckets are in UTC**, the same clock as the set ID, so a run near midnight never lands in two days depending on the container's time zone.
 - **Buckets count backups, not calendar time.** "Daily 7" means the last 7 days that have a complete set. Days with no backup do not use up a slot, so an outage does not shrink history.
-- **The newest complete set is never deleted**, whatever the rules say. A long outage combined with `PGL_RETENTION_DAYS` alone cannot empty the bucket.
-- **Partial sets never fill a count or GFS slot.** They survive only through `PGL_RETENTION_DAYS`, or the newest-set safeguard if no complete set exists.
+- **The newest complete set is never deleted**, whatever the rules say, and neither is anything newer than it. A long outage combined with `PGL_RETENTION_DAYS` alone cannot empty the bucket, and tonight's partial set survives until a complete one replaces it.
+- **Retention can be previewed:** `prune --dry-run` shows what the rules keep and delete, without taking a backup.
+- **Partial sets never fill a count or GFS slot.** They survive only through `PGL_RETENTION_DAYS`, or the safeguard for sets newer than the newest complete set.
 
 Example: daily 7, weekly 4, monthly 6 holds at most 17 sets, and usually fewer because of overlap. Together they cover about six months.
 
@@ -260,7 +260,7 @@ Environment variables, prefixed `PGL_`. Standard `AWS_*` variables and IAM role 
 | `PGL_DATABASES` | `all` | `all` or comma-separated list |
 | `PGL_EXCLUDE_DATABASES` | none | Comma-separated; managed-service system databases such as `rdsadmin` are excluded automatically |
 | `PGL_SERVER_NAME` | host from URL | Path segment in the bucket |
-| `PGL_SCHEDULE` | none | Cron expression. If unset, the container runs one backup and exits. |
+| `PGL_SCHEDULE` | none | Cron expression for the `schedule` command, which is the image's default. Required by `schedule`; one-shot backups use `backup`. |
 | `PGL_S3_BUCKET` | required | |
 | `PGL_S3_PREFIX` | empty | |
 | `PGL_S3_ENDPOINT` | AWS | For R2, B2, MinIO and others |
@@ -278,7 +278,7 @@ Environment variables, prefixed `PGL_`. Standard `AWS_*` variables and IAM role 
 | `PGL_HEARTBEAT_URL` | none | Pinged on success; `/fail` appended on failure |
 | `PGL_SCRATCH_DIR` | none | Enables parallel restore |
 
-Secrets can also be supplied as `*_FILE` variants for Docker/Kubernetes secrets.
+Secrets can also be supplied as `*_FILE` variants for Docker secrets.
 
 Minimal usage:
 
@@ -345,6 +345,7 @@ Decided on 2026-12-07:
 | GFS retention | In the MVP: daily, weekly and monthly tiers, combined with count and age rules as a union. No yearly tier for now. |
 | Licence and audience | Public open-source project, MIT |
 | Multi-server | One container per server. Several containers can share a bucket through the `<server-id>` path segment. A YAML multi-server mode can be layered on later without changing the storage format. |
+| Milestone 3 scope | Cron mode with run locking, retention, heartbeat, age encryption, a docker-compose example, README updates and tag-driven release automation. Dropped: `verify`, webhooks, Prometheus metrics and testing against real managed services. Kubernetes is not a target: no manifests, examples or docs for it. |
 
 No questions are open.
 
@@ -352,9 +353,9 @@ No questions are open.
 
 1. **Skeleton.** Repo, config loading, connect and discover databases, select client version, Dockerfile, CI.
 2. **Backup and restore.** Streaming `pg_dump` → zstd → S3 multipart, globals, manifest, one-shot `backup` command; `list` and `restore` with database selection, rename, `--clean`, cross-server restore; integration and end-to-end tests against an S3-compatible test server, including round-trip tests across supported majors.
-3. **Scheduling, hygiene and hardening.** Cron mode, run locking, retention, heartbeat, structured logs, exit codes, age encryption on backup and restore; `verify`, webhooks, metrics, managed-service testing (RDS and one other), README, examples, MIT licence file and release automation.
+3. **Scheduling, hygiene and hardening.** Cron mode with run locking, retention, heartbeat, age encryption on backup and restore, a docker-compose example, README updates and release automation. Structured logs, exit codes and the MIT licence file already landed in milestones 1 and 2.
 
-A usable first release falls within milestone 3, once the scheduling and hygiene items are done and before the hardening items.
+The first release is cut at the end of milestone 3.
 
 ## Sources
 

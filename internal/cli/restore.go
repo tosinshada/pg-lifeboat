@@ -21,10 +21,12 @@ type restoreFlags struct {
 	databases string
 	targetURL string
 	renames   []string
-	globals   bool
-	clean     bool
-	noOwner   bool
-	noACL     bool
+	globals   string
+	// globalsSet is set when --globals was given, with or without a value.
+	globalsSet bool
+	clean      bool
+	noOwner    bool
+	noACL      bool
 }
 
 func newRestoreCommand(st *state) *cobra.Command {
@@ -36,8 +38,18 @@ func newRestoreCommand(st *state) *cobra.Command {
 			"the server given by --target-url. Every check runs before anything is\n" +
 			"changed, and existing data is never replaced without --clean.\n" +
 			"Exit code 3 means some, but not all, of the restore succeeded.",
-		Args: noArgs,
+		Args: func(cmd *cobra.Command, args []string) error {
+			// --globals takes its value only after '=': "--globals replace"
+			// leaves "replace" as an argument.
+			if len(args) > 0 && cmd.Flags().Changed("globals") {
+				if mode, err := restore.ParseGlobalsMode(args[0]); err == nil && mode.Requested() {
+					return usageError(cmd, fmt.Errorf("unexpected argument %q: write --globals=%s, with an equals sign", args[0], args[0]))
+				}
+			}
+			return noArgs(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			f.globalsSet = cmd.Flags().Changed("globals")
 			req, err := f.request()
 			if err != nil {
 				return usageError(cmd, err)
@@ -50,7 +62,9 @@ func newRestoreCommand(st *state) *cobra.Command {
 	fl.StringVar(&f.databases, "databases", "all", "the databases to restore: all, or a comma-separated list")
 	fl.StringVar(&f.targetURL, "target-url", "", "the server to restore onto; overrides "+config.EnvRestoreTargetURL)
 	fl.StringArrayVar(&f.renames, "rename", nil, "restore database old as new, in the form old:new; repeatable")
-	fl.BoolVar(&f.globals, "globals", false, "apply the set's roles file before restoring databases")
+	fl.StringVar(&f.globals, "globals", "", "apply the set's roles file before restoring databases: missing (the default for --globals) "+
+		"creates missing roles and leaves existing ones unchanged; replace also overwrites existing roles")
+	fl.Lookup("globals").NoOptDefVal = restore.GlobalsMissing.String()
 	fl.BoolVar(&f.clean, "clean", false, "drop and recreate existing target databases")
 	fl.BoolVar(&f.noOwner, "no-owner", false, "do not restore ownership; objects are owned by the connecting role")
 	fl.BoolVar(&f.noACL, "no-acl", false, "do not restore access privileges")
@@ -60,8 +74,15 @@ func newRestoreCommand(st *state) *cobra.Command {
 // request validates the flags.
 func (f restoreFlags) request() (restore.Request, error) {
 	req := restore.Request{Set: f.set, Options: restore.Options{
-		Globals: f.globals, Clean: f.clean, NoOwner: f.noOwner, NoACL: f.noACL,
+		Clean: f.clean, NoOwner: f.noOwner, NoACL: f.noACL,
 	}}
+	if f.globalsSet {
+		globals, err := restore.ParseGlobalsMode(f.globals)
+		if err != nil {
+			return req, err
+		}
+		req.Options.Globals = globals
+	}
 	if f.set != restore.Latest && !storage.ValidSetID(f.set) {
 		return req, fmt.Errorf("invalid --set %q: use latest or a set identifier such as 2026-12-07T020000Z", f.set)
 	}
@@ -141,16 +162,47 @@ func rolesState(o restore.RolesOutcome) string {
 		return "not requested (use --globals to apply it)"
 	case o.Err != nil:
 		return "failed: " + firstLine(o.Err.Error())
-	case len(o.Errors) > 0:
-		return fmt.Sprintf("applied with %d failed statements (see the log)", len(o.Errors))
-	case o.Duplicates > 0:
-		if o.Duplicates == 1 {
-			return "applied (1 object already existed)"
-		}
-		return fmt.Sprintf("applied (%d objects already existed)", o.Duplicates)
-	default:
-		return "applied"
 	}
+	state := "applied (missing only)"
+	if o.Mode == restore.GlobalsReplace {
+		state = "applied (replace)"
+	}
+	if n := len(o.Errors); n > 0 {
+		state += fmt.Sprintf(" with %d failed %s (see the log)", n, plural(n, "statement", "statements"))
+	}
+	counts := []string{fmt.Sprintf("%d created", len(o.Created))}
+	if o.Mode == restore.GlobalsReplace {
+		counts = append(counts, fmt.Sprintf("%d replaced", len(o.Replaced)))
+	}
+	counts = append(counts, fmt.Sprintf("%d unchanged", len(o.Unchanged)))
+	if n := o.Duplicates; n > 0 {
+		counts = append(counts, fmt.Sprintf("%d %s already existed", n, plural(n, "object", "objects")))
+	}
+	return state + ": " + strings.Join(counts, ", ")
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// writeRolesLists lists the roles created and left unchanged (design D8).
+// Created roles are not listed when a statement failed: which of them exist
+// is then in the log.
+func writeRolesLists(w io.Writer, o restore.RolesOutcome) error {
+	if !o.Requested || o.Err != nil {
+		return nil
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	if len(o.Created) > 0 && len(o.Errors) == 0 {
+		_, _ = fmt.Fprintf(tw, "  Created:\t%s\n", strings.Join(o.Created, ", "))
+	}
+	if len(o.Unchanged) > 0 {
+		_, _ = fmt.Fprintf(tw, "  Left unchanged:\t%s\n", strings.Join(o.Unchanged, ", "))
+	}
+	return tw.Flush()
 }
 
 // writeRestoreSummary renders the outcome of a restore.
@@ -162,6 +214,9 @@ func writeRestoreSummary(w io.Writer, server string, res *restore.Result) error 
 	_, _ = fmt.Fprintf(tw, "Target:\t%s\n", res.Target)
 	_, _ = fmt.Fprintf(tw, "Roles file:\t%s\n", rolesState(res.Roles))
 	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if err := writeRolesLists(&b, res.Roles); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(&b, "\nDatabases (%d of %d restored):\n", res.Restored(), len(res.Databases))

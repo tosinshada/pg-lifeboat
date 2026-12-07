@@ -29,12 +29,17 @@ type ChecksumError struct {
 	GotSHA256   string
 	DecodeError error
 	ToolError   error
+	// Unused is set when the object was checked before any of it was used.
+	Unused bool
 }
 
 func (e *ChecksumError) Error() string {
-	return fmt.Sprintf("checksum mismatch: %s does not match the manifest (stored %d bytes, sha256 %s; expected %d bytes, sha256 %s); "+
-		"the dump was altered or corrupted after backup, and whatever was restored from it must not be trusted",
-		e.Location, e.GotBytes, e.GotSHA256, e.Want.Bytes, e.Want.SHA256)
+	consequence := "the dump was altered or corrupted after backup, and whatever was restored from it must not be trusted"
+	if e.Unused {
+		consequence = "the object was altered or corrupted after backup; nothing was applied from it"
+	}
+	return fmt.Sprintf("checksum mismatch: %s does not match the manifest (stored %d bytes, sha256 %s; expected %d bytes, sha256 %s); %s",
+		e.Location, e.GotBytes, e.GotSHA256, e.Want.Bytes, e.Want.SHA256, consequence)
 }
 
 // guardedReader serialises reads and can be closed, so that once the tool
