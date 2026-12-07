@@ -1,0 +1,26 @@
+# Only the Go sources and module files are needed in the build context.
+.git
+.github
+.claude
+.agents
+.vscode
+.idea
+docs
+openspec
+scripts
+*.md
+!README.md
+LICENSE
+/pg-lifeboat
+/pg-lifeboat.exe
+/bin/
+/build/
+/dist/
+/out/
+*.test
+*.out
+coverage.*
+.env
+.env.*
+*.env
+/secrets/

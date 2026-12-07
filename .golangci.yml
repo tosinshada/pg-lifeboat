@@ -1,0 +1,26 @@
+version: "2"
+
+run:
+  # Lint the integration-tagged tests and helpers too.
+  build-tags:
+    - integration
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - revive
+    - gosec
+  exclusions:
+    rules:
+      # Tests create fixture files and executables with deliberate permissions
+      # and paths.
+      - path: _test\.go
+        linters:
+          - gosec
+
+formatters:
+  enable:
+    - gofmt
