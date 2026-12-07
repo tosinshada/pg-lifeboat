@@ -2,11 +2,11 @@
 
 ## 1. Repository bootstrap
 
-- [ ] 1.1 Confirm the Go module path and the MIT copyright holder with the user (design.md, Open Questions); verify both answers are recorded before any file that uses them is written
-- [ ] 1.2 Run `git init` with `main` as the default branch; verify `git status` reports a repository on `main`
-- [ ] 1.3 Add `.gitignore` (Go build output, coverage files, editor folders), `.dockerignore`, and `.gitattributes` forcing LF for `*.sh` and `Dockerfile`; verify `git check-attr eol scripts/smoke.sh` reports `lf`
-- [ ] 1.4 Add `LICENSE` (MIT, confirmed holder, 2026); verify the file's first line is `MIT License`
-- [ ] 1.5 Run `go mod init <module path>` with `go 1.27`; verify `go version` reports `amd64` and `go mod verify` succeeds
+- [ ] 1.1 Create a working branch off `main` for this change; verify `git status` shows the new branch with a clean tree
+- [ ] 1.2 Review the committed `.gitignore` against the planned layout (binary at repo root, coverage files, editor folders) and extend it only if something is missing; verify `git status` stays clean after `go build ./cmd/pg-lifeboat` once that package exists
+- [ ] 1.3 Add `.dockerignore` and `.gitattributes` forcing LF for `*.sh` and `Dockerfile`; verify `git check-attr eol scripts/smoke.sh` reports `lf`
+- [ ] 1.4 Add `LICENSE` (MIT, "Copyright (c) 2026 Tosin Shada"); verify the file's first line is `MIT License`
+- [ ] 1.5 Run `go mod init github.com/tosinshada/pg-lifeboat` with `go 1.27`; verify `go version` reports `amd64` and `go mod verify` succeeds
 - [ ] 1.6 Create the package directories from design D1 with a `doc.go` in each; verify `go build ./...` succeeds
 - [ ] 1.7 Add `.golangci.yml` enabling `errcheck`, `govet`, `staticcheck`, `revive`, `gosec`, `gofmt`; verify `golangci-lint run` passes on the empty skeleton
 
@@ -54,6 +54,7 @@
 
 ## 7. Documentation and wrap-up
 
-- [ ] 7.1 Write the README stub: what pg-lifeboat is, pre-release status, the variables from the `configuration` spec, how to build, run unit and integration tests, build the image and run `check`; verify each documented command runs as written
+- [ ] 7.1 Write the README stub: what pg-lifeboat is, pre-release status, the variables from the `configuration` spec, how to build, run unit and integration tests, build the image and run `check`, plus a development prerequisites note (Go 1.27, Docker, and on Windows a 64-bit MinGW-w64 GCC for `-race`); verify each documented command runs as written
 - [ ] 7.2 Record the measured image size in the README; verify the figure matches `docker image ls`
-- [ ] 7.3 Run `openspec validate project-skeleton --strict` and walk every spec scenario against a test or smoke-script assertion, listing any scenario without coverage; verify validation passes and the uncovered list is empty or each gap is explained
+- [ ] 7.3 Run `go test -race ./...` locally across the finished code; verify it passes with no race reports
+- [ ] 7.4 Run `openspec validate project-skeleton --strict` and walk every spec scenario against a test or smoke-script assertion, listing any scenario without coverage; verify validation passes and the uncovered list is empty or each gap is explained
