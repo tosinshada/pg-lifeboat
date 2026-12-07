@@ -1,0 +1,202 @@
+# =============================================================================
+# pg-lifeboat .gitignore
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Go build output
+# -----------------------------------------------------------------------------
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# The project binary when built at the repo root (`go build .` / `go build ./cmd/...`)
+/pg-lifeboat
+/pg-lifeboat.exe
+
+# Common output directories
+/bin/
+/build/
+/dist/
+/out/
+
+# Test binaries built with `go test -c`
+*.test
+
+# Object files, archives and cgo leftovers
+*.o
+*.a
+_obj/
+_test/
+_cgo_*
+
+# -----------------------------------------------------------------------------
+# Go tooling
+# -----------------------------------------------------------------------------
+# Coverage and profiling output
+*.out
+*.cover
+*.coverprofile
+coverage.txt
+coverage.html
+cover.html
+*.prof
+*.pprof
+cpu.pprof
+mem.pprof
+trace.out
+
+# Fuzzing corpus cache (keep testdata/fuzz, which holds committed seed corpora)
+/.fuzzcache/
+
+# Go workspace files (local multi-module setups; this repo is a single module)
+go.work
+go.work.sum
+
+# Dependency directory: uncomment if you stop committing vendor/
+# vendor/
+
+# Debugger binaries (Delve)
+__debug_bin*
+debug.test
+
+# Air / live-reload temp output
+/tmp/
+.air.toml.local
+
+# golangci-lint cache and reports
+.golangci-lint-cache/
+golangci-report.*
+
+# -----------------------------------------------------------------------------
+# Release tooling
+# -----------------------------------------------------------------------------
+# GoReleaser writes to dist/ (ignored above)
+.goreleaser.local.yaml
+
+# -----------------------------------------------------------------------------
+# Secrets and local configuration
+# -----------------------------------------------------------------------------
+# Env files hold connection strings and S3 credentials. Commit a .env.example instead.
+.env
+.env.*
+!.env.example
+*.env
+!*.env.example
+
+# Docker/Kubernetes-style secret files used for *_FILE variables during local testing
+/secrets/
+*.secret
+*.pem
+*.key
+*.p12
+*.pfx
+
+# PostgreSQL client credential files
+.pgpass
+pgpass
+.pg_service.conf
+
+# Local overrides
+*.local.yaml
+*.local.yml
+*.local.json
+docker-compose.override.yml
+docker-compose.override.yaml
+compose.override.yml
+compose.override.yaml
+
+# -----------------------------------------------------------------------------
+# Backup artifacts from local runs
+# -----------------------------------------------------------------------------
+# Dumps and manifests written while testing backup/restore locally.
+# Fixtures that must be committed belong under testdata/, which is not ignored.
+*.dump
+*.dump.zst
+*.sql.zst
+*.sql.gz
+*.zst
+!testdata/**/*.zst
+/backups/
+/restore/
+/scratch/
+
+# Local S3-compatible storage (e.g. MinIO) and Postgres data volumes
+/.minio/
+/minio-data/
+/.data/
+/pgdata/
+/postgres-data/
+
+# -----------------------------------------------------------------------------
+# Logs
+# -----------------------------------------------------------------------------
+*.log
+logs/
+
+# -----------------------------------------------------------------------------
+# Editors and IDEs
+# -----------------------------------------------------------------------------
+# VS Code: keep shared settings, ignore personal state
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.code-workspace
+.history/
+
+# JetBrains (GoLand, IntelliJ)
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Vim / Neovim
+*.swp
+*.swo
+*~
+Session.vim
+.netrwhist
+
+# Emacs
+\#*\#
+.\#*
+*.elc
+
+# Sublime Text
+*.sublime-project
+*.sublime-workspace
+
+# -----------------------------------------------------------------------------
+# AI assistants
+# -----------------------------------------------------------------------------
+# Shared skills/commands under .claude/ and .agents/ are committed;
+# personal settings are not.
+.claude/settings.local.json
+.claude/*.local.*
+
+# -----------------------------------------------------------------------------
+# Operating systems
+# -----------------------------------------------------------------------------
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# Linux
+.directory
+.Trash-*
+.nfs*
